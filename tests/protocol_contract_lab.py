@@ -307,6 +307,15 @@ def cross_node(master,worker,protocol,binary,server):
         size=len(lab.PAYLOAD)
         first=lab.await_usage(master,email,size)
         print('LAB measured bytes step 1: master='+str(first)+' worker='+str(lab.usage(worker,email))+' payload='+str(1*size),flush=True)
+        if first>=size+16*1024:
+            # Observe the native per-inbound and per-client breakdown without
+            # changing traffic, retrying the bulk request or loosening limits.
+            for label,p in (('master',master),('worker',worker)):
+                d=p.user.read('detail',email)
+                print('LAB accounting diagnostic '+label+' used='+str(d.get('usedTraffic'))+' links='+str(lab.users.links(d)),flush=True)
+                for row in p.api.get('inbounds/options'):
+                    full=lab.registration.snap(p.api,remote=(p is master))[1][row['id']]
+                    print('LAB inbound '+label+' id='+str(row['id'])+' remote='+str(bool(full.get('nodeId')))+' up='+str(full.get('up'))+' down='+str(full.get('down')),flush=True)
         lab.check(first<size+16*1024,'local count exceeded expected traffic')
         fetch(worker,binary,w,server,allowed=True)
         second=lab.await_usage(master,email,2*size)

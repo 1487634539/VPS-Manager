@@ -244,7 +244,19 @@ def trojan(p,inbound_id,password,server,*,allowed):
     success=False
     expected=PAYLOAD if allowed else b'probe'
     # TLS verification failure is not evidence of authorization denial.
-    with socket.create_connection(('127.0.0.1',row['port']),timeout=5) as raw:
+    # Xray may briefly reopen an enabled listener during a confirmed config
+    # update. Refusal is neither successful authorization nor denial evidence.
+    # Retry only before any TLS or application bytes were sent.
+    deadline=time.monotonic()+15
+    while True:
+        try:
+            raw=socket.create_connection(('127.0.0.1',row['port']),timeout=5)
+            break
+        except ConnectionRefusedError:
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(0.25)
+    with raw:
         with context.wrap_socket(raw,server_hostname=DOMAIN) as tls:
             try:
                 tls.sendall(frame)

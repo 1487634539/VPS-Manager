@@ -11,6 +11,7 @@ on:
       - 'node_registration.py'
       - 'online_subscription.py'
       - 'tests/fleet_eight_contract_lab.py'
+      - 'tests/managed_fleet_contract_lab.py'
       - 'tests/fleet_contract_lab.py'
       - 'tests/deployment_contract_lab.py'
       - '.github/workflows/fleet-eight.yml'
@@ -23,3 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/fleet_eight_contract_lab.py
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/managed_fleet_contract_lab.py

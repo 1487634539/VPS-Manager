@@ -380,6 +380,45 @@ def endpoint_plan(cfg,peer,new_api,region):
     return online.validate(dict(cfg,panels=[entry if x['guid']==guid else x for x in cfg['panels']]))
 
 
+def scope_mutation(master,apis,before,peer,tags,body,cfg,*,lab=False,attempts=60,clients=None):
+    selected=scope_plan(before,peer,tags)
+    require(body.get('inboundSyncMode')=='selected' and sorted(body['inboundTags'])==tags,
+            '写入范围不同于确认计划。')
+    api=find_api(apis,peer['worker'][0])
+    daily.decode(daily.response(master,'POST','nodes/update/'+str(peer['node']),body))
+    for attempt in range(attempts):
+        try:
+            actual=reg.snap(master,remote=True)
+            remote={i:r for i,r in actual[1].items() if r.get('nodeId')==peer['node']}
+            mapping=reg.projection_map(remote,selected,peer['worker'][1],peer['node'])
+            if set(mapping)==set(selected):
+                break
+        except (nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+            pass
+        if attempt+1==attempts:
+            raise cluster.ClusterError('同步范围尚未完整投影；禁止重复写入。')
+        time.sleep(1)
+    reg.align_custom(master,api,{'worker':peer['worker'],'selected':selected,'migrate_custom':True},peer['node'])
+    return readback(cfg,lambda after:verify_scope(before,after,peer,tags),
+                    attempts=attempts,apis=clients,lab=lab)
+
+
+def endpoint_mutation(master,apis,before,peer,body,cfg,*,lab=False,attempts=60,clients=None):
+    guid=peer['worker'][0]
+    require(body.get('enable') is True and body.get('inboundSyncMode')=='selected'
+            and sorted(body['inboundTags'])==sorted(peer['tags']),'节点更新不能改变启用或同步范围。')
+    daily.decode(daily.response(master,'POST','nodes/update/'+str(peer['node']),body))
+    def verify(after):
+        verify_retained(before,after,changed_guid=guid)
+        old,new_peers=snapshot_map(before),snapshot_map(after)
+        want=dict(old[guid],address=body['address'])
+        require(new_peers.get(guid)==want and set(old)==set(new_peers),'节点身份、映射或数据面变化。')
+        r=next(x for x in inv.rows(master.get('nodes/list')) if x['id']==peer['node'])
+        require(r['name']==body['name'] and r['address']==body['address'] and r['port']==body['port']
+                and r['basePath'].rstrip('/')==body['basePath'].rstrip('/'),'管理端点或名称未确认。')
+    return readback(cfg,verify,attempts=attempts,apis=clients,lab=lab)
+
+
 def change_worker(operation):
     review=ready()
     p,s,cfg,before,master,apis,_,_=review
@@ -453,34 +492,9 @@ def change_worker(operation):
         elif operation=='drain':
             return drain(master,apis,before,peer,ids)
         else:
-            daily.decode(daily.response(master,'POST','nodes/update/'+str(peer['node']),body))
             if operation=='scope':
-                selected=scope_plan(before,peer,tags)
-                # For custom additions align master-authored share settings,
-                # after the selected projections appear.
-                for attempt in range(60):
-                    try:
-                        actual=reg.snap(master,remote=True)
-                        remote={i:r for i,r in actual[1].items() if r.get('nodeId')==peer['node']}
-                        mapping=reg.projection_map(remote,selected,peer['worker'][1],peer['node'])
-                        if set(mapping)==set(selected):
-                            break
-                    except (nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
-                        pass
-                    if attempt==59:
-                        raise cluster.ClusterError('同步范围尚未完整投影。')
-                    time.sleep(1)
-                reg.align_custom(master,api,{'worker':peer['worker'],'selected':selected,'migrate_custom':True},peer['node'])
-                def verify(after):
-                    verify_scope(before,after,peer,tags)
-            else:
-                def verify(after):
-                    verify_retained(before,after,changed_guid=guid)
-                    old,new_peers=snapshot_map(before),snapshot_map(after)
-                    want=dict(old[guid],address=replacement.host)
-                    require(new_peers.get(guid)==want and set(old)==set(new_peers),'目标节点身份、映射或数据面变化。')
-                    r=next(x for x in inv.rows(master.get('nodes/list')) if x['id']==peer['node'])
-                    require(r['name']==name,'节点名称未确认。')
+                return scope_mutation(master,apis,before,peer,tags,body,new)
+            return endpoint_mutation(master,apis,before,peer,body,new)
         return readback(new,verify)
     return transact(review,operation,guid,new,scopes,apply,extra={'name':name,'tags':tags})
 

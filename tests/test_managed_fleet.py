@@ -12,7 +12,7 @@ def sample(n=2):
     master=('a'*64,{}, {})
     peers=[]
     for i in range(n):
-        guid=chr(ord('b')+i)*64
+        guid=format(i+1,'064x')
         rows=copy.deepcopy(snap[1])
         for row in rows.values():
             row.update(up=0,down=0)
