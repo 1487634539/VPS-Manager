@@ -8,9 +8,12 @@ import re
 import sys
 import tempfile
 import time
+import threading
+import socket
 
 import panel_contract_lab as lab
 import deploy_wizard as wizard
+import worker_entry as worker
 
 
 def exercise(panel,origin):
@@ -53,6 +56,21 @@ def exercise(panel,origin):
     lab.check(lab.users.stable(lab.registration.snap(panel.api))==lab.users.stable(expected),
               'original admin token stopped working')
     print('LIVE dedicated admin token and original token both read actual panel',flush=True)
+    with worker.Relay(('127.0.0.2',0),'127.0.0.1',('127.0.0.1',panel.port)) as relay:
+        thread=threading.Thread(target=relay.serve_forever,daemon=True)
+        thread.start()
+        try:
+            with socket.create_connection(relay.server_address,timeout=3,source_address=('127.0.0.3',0)) as denied:
+                lab.check(denied.recv(1)==b'','unapproved source reached relay')
+            through=lab.inv.ReadAPI('https://'+lab.DOMAIN+':'+str(relay.server_address[1])+'/'+panel.path,tokens[0],True)
+            through.context=panel.api.context
+            through.dial_host='127.0.0.2'
+            lab.check(lab.users.stable(lab.registration.snap(through))==lab.users.stable(expected),
+                      'TLS relay returned different panel state')
+        finally:
+            relay.shutdown()
+            thread.join(3)
+    print('LIVE restricted worker relay preserved verified TLS/API identity; unapproved source denied',flush=True)
 
 
 def main():

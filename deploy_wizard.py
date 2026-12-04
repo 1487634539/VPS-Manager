@@ -272,7 +272,7 @@ def show_plan(p):
     print('节点：'+p['prefix']+'；REALITY 目标：'+p['target'])
     print('用户：'+p['user']+'；授权协议：'+','.join(p['protocols']))
     print('流量 GiB：'+str(p['quota'])+'；有效天数：'+str(p['days'])+'；重置：'+p['reset']+' / '+str(p['reset_day']))
-    print('公网原生订阅：'+str(p['public'])+'；在线中心：'+('公网2443' if advanced(p)['center_public'] else '回环2443' if advanced(p)['center'] else '不部署')+'；管理面板始终经 SSH 隧道。')
+    print('公网原生订阅：'+str(p['public'])+'；在线中心：'+('公网2443' if advanced(p)['center_public'] else '回环2443' if advanced(p)['center'] else '不部署')+'；管理面板默认经 SSH 隧道。')
     if worker_peer(p):
         print('从机管理入口：TCP 2053 仅允许主机 '+worker_peer(p)+'；TLS 透传，入站仍禁用。')
     for i,step in enumerate(steps(p),1):

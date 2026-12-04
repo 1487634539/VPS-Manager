@@ -94,7 +94,7 @@ def unit_text(ip,peer,script=None):
     require(public.public_ip(ip)==ip and fw.checked_panel_peer(peer)==peer and peer and ip!=peer,
             '从机入口地址不合法。')
     script=str(SCRIPT if script is None else script)
-    require(re.fullmatch(r'/opt/vps-manager/releases/[0-9]+\\.[0-9]+\\.[0-9]+/worker_entry\\.py',script),
+    require(re.fullmatch(r'/opt/vps-manager/releases/[0-9]+\.[0-9]+\.[0-9]+/worker_entry\.py',script),
             '必须从已安装的固定版本运行。')
     return ('[Unit]\nDescription=VPS Manager restricted worker TLS relay\n'
             'After=network-online.target vps-manager-firewall.service x-ui.service\n'
