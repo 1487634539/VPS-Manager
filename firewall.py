@@ -20,6 +20,7 @@ TABLE = 'vps_manager_filter'
 RUNDIR = pathlib.Path('/run/vps-manager')
 STATE = RUNDIR / 'firewall-trial.json'
 LOCK = RUNDIR / 'firewall.lock'
+BOOT_STATE = pathlib.Path('/etc/vps-manager/firewall-boot.json')
 TIMEOUT = 180
 TCP = {80, 443, 8443, 2053, 2096}
 UDP = {443, 8443}
@@ -134,6 +135,43 @@ def tables():
     return parse_tables(checked([nft_binary(), '-j', 'list', 'tables']))
 
 
+def rule_digest(raw):
+    """Canonical nft JSON; ignore volatile handles and counter values only."""
+    try:
+        rows=json.loads(raw)['nftables']
+        if not isinstance(rows,list) or not rows:
+            raise ValueError
+        def clean(v):
+            if isinstance(v,list):
+                return [clean(x) for x in v]
+            if isinstance(v,dict):
+                return {k:clean(x) for k,x in v.items() if k not in ('handle','index','packets','bytes')}
+            return v
+        stable=[clean(x) for x in rows if 'metainfo' not in x]
+        if not stable:
+            raise ValueError
+        return hashlib.sha256(json.dumps(stable,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    except (ValueError,KeyError,TypeError):
+        raise FirewallError('无法计算规则摘要。') from None
+
+
+def fingerprint():
+    return rule_digest(checked([nft_binary(),'-j','list','table','inet',TABLE]))
+
+
+def replace_state(state):
+    temp=STATE.with_name('firewall-'+state['id']+'.tmp')
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,'w') as f:
+            json.dump(state,f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp,STATE)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def allowed_tables(items):
     # 仅允许常见的 Fail2ban 原生 nft 表；其他自定义表需人工审查。
     return all(family in ('inet', 'ip', 'ip6') and name == 'f2b-table'
@@ -219,6 +257,8 @@ def remove_own_table():
 def rollback(trial=None):
     # 定时任务与保留操作共用锁，避免确认和自动回滚同时执行。
     with locked():
+        if trial is None and os.path.lexists(BOOT_STATE):
+            raise FirewallError('已存在开机持久化记录，请先运行 firewall-persist-disable。')
         state = read_state()
         if not state:
             print('[跳过] 无试运行状态。')
@@ -244,6 +284,8 @@ def firewall():
         print(render({22}))
         print('[预览] SSH 22 仅示例。实际试运行将重新检测 SSH 端口。')
         return
+    if os.path.lexists(BOOT_STATE):
+        raise FirewallError('已有持久化记录，禁止再次试运行。')
     old_tables, ssh, digest = safety_check()
     rules = render(ssh)
     print(rules)
@@ -253,15 +295,15 @@ def firewall():
         print('[取消] 未加载规则。')
         return
     with locked():
-        if read_state():
-            raise FirewallError('已有试运行或已保留规则，先检查或移除。')
+        if read_state() or os.path.lexists(BOOT_STATE):
+            raise FirewallError('已有试运行、已保留规则或持久化记录，先检查或移除。')
         if safety_check() != (old_tables, ssh, digest):
             raise FirewallError('预检状态变化，重新执行。')
         nft = nft_binary()
         checked([nft, '-c', '-f', '-'], rules)
         trial = secrets.token_hex(8)
         state = {'id': trial, 'phase': 'pending', 'session': digest,
-                 'deadline': time.monotonic() + TIMEOUT}
+                 'deadline': time.monotonic() + TIMEOUT, 'ssh_ports': sorted(ssh)}
         write_state(state)
         service = unit(trial)
         armed = False
@@ -281,6 +323,8 @@ def firewall():
             applied = True
             if ('inet', TABLE) not in tables() or not old_tables.issubset(tables()):
                 raise FirewallError('规则表回读失败。')
+            state['rule_digest'] = fingerprint()
+            replace_state(state)
         except BaseException:
             # 未启用定时器时尚未提交任何防火墙变更。
             # 已启动定时器则保留状态，让独立定时任务清理未知提交结果。
@@ -313,18 +357,11 @@ def firewall_keep():
             raise FirewallError('未找到试运行表。')
         if checked(['systemctl', 'is-active', unit(state['id'])+'.timer']) != 'active':
             raise FirewallError('回滚定时器状态异常，不能确认。')
-        # 原子替换状态文件；定时服务即使已经排队，也会读到 kept。
-        temp = STATE.with_name('firewall-'+state['id']+'.tmp')
+        if not state.get('rule_digest') or fingerprint()!=state['rule_digest']:
+            raise FirewallError('运行规则摘要缺失或发生变化，不能确认。')
+        # 定时任务即使已经排队，也会读到 kept。
         state['phase'] = 'kept'
-        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        try:
-            with os.fdopen(fd, 'w') as f:
-                json.dump(state, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp, STATE)
-        finally:
-            temp.unlink(missing_ok=True)
+        replace_state(state)
         rc, _ = run(['systemctl', 'stop', unit(state['id'])+'.timer'])
         if rc:
             print('[提示] 定时器停止失败；已标记保留，定时任务将检查状态后跳过。')

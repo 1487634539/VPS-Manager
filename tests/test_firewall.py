@@ -64,6 +64,9 @@ class FirewallTests(unittest.TestCase):
         stack.enter_context(patch.object(f,'read_state',return_value=None))
         stack.enter_context(patch.object(f,'write_state'))
         stack.enter_context(patch.object(f,'STATE',MagicMock()))
+        stack.enter_context(patch.object(f,'fingerprint',return_value='a'*64))
+        stack.enter_context(patch.object(f,'replace_state'))
+        stack.enter_context(patch.object(f.os.path,'lexists',return_value=False))
         stack.enter_context(patch.object(f,'nft_binary',return_value='/usr/sbin/nft'))
         return stack
 
