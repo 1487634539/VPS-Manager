@@ -2,8 +2,9 @@ name: Isolated online subscription center
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/online-subscription]
+    branches: [main, dev/online-subscription, dev/v0.7.0]
     paths:
+      - 'VERSION'
       - 'online_subscription.py'
       - 'subscription_center.py'
       - 'unified_profile.py'

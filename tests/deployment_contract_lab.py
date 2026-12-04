@@ -10,11 +10,16 @@ import tempfile
 import time
 import threading
 import socket
+import contextlib
+import subprocess
+import json
 
 import panel_contract_lab as lab
 import deploy_wizard as wizard
 import worker_entry as worker
 import cluster_transition as transition
+import online_subscription as online
+import public_entry as public
 
 
 def exercise(panel,origin):
@@ -74,16 +79,87 @@ def exercise(panel,origin):
     print('LIVE restricted worker relay preserved verified TLS/API identity; unapproved source denied',flush=True)
 
 
+def custom_inbound(panel,label):
+    body=lab.drafts.payloads('Lab',lab.DOMAIN,'target.lab.test',panel.folder,('a'*43,'b'*43),'a'*16)[-1]
+    body.update(port=lab.port(),listen='127.0.0.1',remark=label)
+    i=panel.request('inbounds/add',body)['id']
+    panel.request('inbounds/setEnable/'+str(i),{'enable':False})
+    return i,next(r['tag'] for r in panel.api.get('inbounds/options') if r['id']==i)
+
+
+def cfg_entry(p,region,loopback):
+    return {'url':'https://'+lab.DOMAIN+':'+str(p.port)+'/'+p.path,'token':p.token,
+            'guid':online.registry.identity(p.api),'region':region,'loopback':loopback}
+
+
+def proxy_document(cfg,master,apis,token,expected):
+    # Use the real systemd socket proxy executable, with an ephemeral
+    # loopback listener and a real HTTPS Engine. No system units or firewall
+    # on the runner are edited by this test.
+    engine=online.Engine(cfg,capture_fn=lambda:online.capture(cfg,apis=apis,lab=True))
+    tls=online.tls_context(master.folder/'fullchain.pem',master.folder/'privkey.pem')
+    with online.Server(('127.0.0.1',cfg['port']),engine,tls) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        # Bind the same port on a distinct local address; mirrors production
+        # host-IP:2443 -> 127.0.0.1:2443 without public traffic.
+        proc=None
+        try:
+            proc=subprocess.Popen(['systemd-socket-activate','--listen=127.0.0.2:'+str(cfg['port']),
+                                   str(public.PROXY),'--connections-max=64','127.0.0.1:'+str(cfg['port'])],
+                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            for _ in range(30):
+                lab.check(proc.poll() is None,'systemd socket proxy exited')
+                try:
+                    with socket.create_connection(('127.0.0.2',cfg['port']),timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            else:
+                raise RuntimeError('systemd socket proxy did not start')
+            def request(capability,status):
+                conn=lab.inv.DirectHTTPS(lab.DOMAIN,cfg['port'],dial_host='127.0.0.2',timeout=90,context=master.api.context)
+                try:
+                    conn.request('GET','/v1/'+capability+'/direct',headers={'Host':lab.DOMAIN+':'+str(cfg['port'])})
+                    response=conn.getresponse()
+                    raw=response.read(online.MAX_BODY+1)
+                    lab.check(response.status==status and len(raw)<=online.MAX_BODY,'proxy HTTPS status mismatch')
+                    lab.check(response.getheader('Cache-Control')=='private, no-store, max-age=0','proxy cache control changed')
+                    if status==200:
+                        return json.loads(raw)
+                    lab.check(not raw,'denial body leaked')
+                finally:
+                    conn.close()
+            request('0'*64,404)
+            doc=request(token,200)
+            lab.check(len(doc['proxies'])==expected,'original link returned wrong authorization')
+            return doc
+        finally:
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            server.shutdown()
+            thread.join(3)
+
+
 def cluster_exercise(master,edge,origin):
     # Both real panel instances use loopback-only fixtures. No host firewall,
     # production services, public DNS, or admin credentials are modified.
-    local,_=lab.inbound(master,'join-local')
-    wi,tag=lab.inbound(edge,'join-worker')
+    local,_=custom_inbound(master,'join-local')
+    wi,tag=custom_inbound(edge,'join-worker')
     excluded,_=lab.inbound(edge,'join-excluded')
     master.request('inbounds/setEnable/'+str(local),{'enable':True})
     lab.create(master,'join-user',local)
     wizard.publish_inbound(master.api,lab.registration.snap(master.api),local)
-    plan=lab.registration.prepare(master.api,edge.api,[tag])
+    cfg={'schema':1,'domain':lab.DOMAIN,'port':lab.port(),'bind':'127.0.0.1',
+         'panels':[cfg_entry(master,'JP',True)],'accounts':{}}
+    cfg,token=online.issue(cfg,'join-user',online.capture(cfg,apis=[master.api],lab=True))
+    original=proxy_document(cfg,master,[master.api],token,1)
+    plan=lab.registration.prepare(master.api,edge.api,[tag],migrate_custom=True)
     lab.check(not plan['imported'] and not plan['worker'][2],'worker not empty')
     body={'name':'join-edge','remark':'','scheme':'https','address':'127.0.0.1',
           'port':edge.port,'basePath':'/'+edge.path+'/','apiToken':edge.token,
@@ -91,7 +167,10 @@ def cluster_exercise(master,edge,origin):
           'pinnedCertSha256':edge.pin,'inboundSyncMode':'selected','inboundTags':[tag],'outboundTag':''}
     ident=master.request('nodes/add',body)['id']
     lab.registration.verify_sync(master.api,edge.api,plan,ident,'join-edge',allow_lab=True)
+    lab.registration.align_custom(master.api,edge.api,plan,ident)
     c=lab.cluster.capture(master.api,edge.api,lab=True)
+    new=online.validate(dict(cfg,panels=cfg['panels']+[cfg_entry(edge,'US-LA',False)]))
+    lab.check(proxy_document(new,master,[master.api,edge.api],token,1)==original,'original link changed after registration')
     mi=c['peers'][0]['mapping'][wi]
     print('LIVE empty worker registered; testing master-authored flags',flush=True)
     c=transition.enable_one(master.api,edge.api,c,wi,mi,lab=True)
@@ -106,7 +185,10 @@ def cluster_exercise(master,edge,origin):
     password=c['au']['join-user']['client']['password']
     lab.trojan(master,local,password,origin,allowed=True)
     lab.trojan(edge,wi,password,origin,allowed=True)
+    doc=proxy_document(new,master,[master.api,edge.api],token,2)
+    lab.check(any(x['name'].startswith('US-LA-') for x in doc['proxies']),'new region not in original link')
     print('LIVE empty worker activation/publication, selected authorization and real two-panel data plane passed',flush=True)
+    print('LIVE preserved original HTTPS token through actual systemd socket proxy before and after custom-domain registration and authorization',flush=True)
 
 
 def main():

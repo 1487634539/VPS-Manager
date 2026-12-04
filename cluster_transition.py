@@ -223,6 +223,8 @@ def user_guard(master,workers):
             '仅允许对已核验的本机主从执行集中用户写入。')
     center.verify_phase(cfg,center.state_for(cfg))
     require(center.is_active(center.RENEW+'.timer'),'订阅中心证书定时器未运行。')
+    if local_plan()['options'].get('center_proxy'):
+        public.center_proxy_runtime(local_plan())
     state=boot.private_json(reload.STATE)
     require(state.get('phase')=='armed' and state.get('pending') is None and state.get('plan')==s['binding']
             and state.get('script')==str(reload.SCRIPT) and

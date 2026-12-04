@@ -20,6 +20,9 @@ class ProxyTests(unittest.TestCase):
     def test_fixed_tls_socket_not_reality(self):
         units=public.center_proxy_units('1.1.1.1','/opt/vps-manager/releases/0.7.0/public_entry.py')
         self.assertIn('ListenStream=1.1.1.1:2443',units[public.CENTER_PROXY+'.socket'])
+        self.assertIn('DefaultDependencies=no',units[public.CENTER_PROXY+'.socket'])
+        self.assertIn('WantedBy=multi-user.target',units[public.CENTER_PROXY+'.socket'])
+        self.assertIn('Before=shutdown.target',units[public.CENTER_PROXY+'.socket'])
         self.assertIn('127.0.0.1:2443',units[public.CENTER_PROXY+'.service'])
         self.assertNotIn('ListenStream=1.1.1.1:443',units[public.CENTER_PROXY+'.socket'])
         with self.assertRaises(public.PublicError):

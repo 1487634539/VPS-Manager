@@ -411,6 +411,7 @@ def stop():
             return
         state['phase']='pending'
         save_state(state)
+        public.stop_center_proxy()
         call('disable','--now',RENEW+'.timer')
         call('disable','--now',NAME+'.service')
         require(not is_active(),'服务仍运行。')
@@ -434,6 +435,16 @@ def resume():
         center.capture(cfg)
         check_bind(cfg)
         activate(cfg,state)
+        try:
+            public.resume_center_proxy()
+        except BaseException:
+            state['phase']='pending'
+            save_state(state)
+            with contextlib.suppress(Exception):
+                call('disable','--now',RENEW+'.timer')
+            with contextlib.suppress(Exception):
+                stop_service()
+            raise
 
 def renew_check():
     with locked():
@@ -517,6 +528,8 @@ def audit():
             running=False
         if state['phase']=='verified' and running:
             check('本机 HTTPS 与无效 Token 拒绝',lambda:tls_probe(cfg,attempts=1))
+            if os.path.lexists(public.CENTER_PROXY_STATE):
+                check('公网 TLS 反代单元与监听',lambda:public.center_proxy_runtime(public.center_proxy_deploy_plan()))
         else:
             checks.append(('本机 HTTPS 与无效 Token 拒绝','跳过','订阅中心未运行'))
         check('真实主从拓扑与账号授权',upstream)

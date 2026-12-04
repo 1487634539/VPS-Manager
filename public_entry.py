@@ -325,10 +325,11 @@ def center_proxy_units(ip,script=None):
         raise PublicError('反代必须使用已安装固定版本。')
     return {CENTER_PROXY+'.socket':(
         '[Unit]\nDescription=VPS Manager subscription center TLS proxy socket\n'
-        'After=network-online.target vps-manager-firewall.service vps-manager-subscription-center.service\n'
+        'DefaultDependencies=no\nAfter=network-online.target vps-manager-firewall.service vps-manager-subscription-center.service\n'
+        'Before=shutdown.target\nConflicts=shutdown.target\n'
         'Wants=network-online.target\n\n[Socket]\nListenStream='+ip+':2443\nAccept=no\n'
         'Backlog=64\nExecStartPre=/usr/bin/python3 -B '+script+' --check-center-proxy\n'
-        '\n[Install]\nWantedBy=sockets.target\n'),
+        '\n[Install]\nWantedBy=multi-user.target\n'),
         CENTER_PROXY+'.service':(
         '[Unit]\nDescription=VPS Manager subscription center TLS passthrough\n'
         'After=vps-manager-subscription-center.service\n\n[Service]\n'
@@ -351,7 +352,7 @@ def center_proxy_profile(p):
     dns_check(cfg['domain'],ip)
     state=admin.state_for(cfg)
     admin.verify_phase(cfg,state)
-    admin.tls_probe(cfg,attempts=1)
+    admin.tls_probe(cfg)
     return cfg,state
 
 
@@ -384,8 +385,7 @@ def check_center_proxy():
         raise PublicError('独立中心不是唯一回环监听。')
 
 
-def verify_center_proxy(p):
-    import deploy_wizard as wizard
+def center_proxy_runtime(p):
     import subscription_center as admin
     rec=boot.private_json(CENTER_PROXY_STATE)
     if rec.get('phase')!='published':
@@ -397,9 +397,65 @@ def verify_center_proxy(p):
         or proxy_addresses()!=sorted(['127.0.0.1:2443',p['ip']+':2443'])):
         raise PublicError('反代监听或开机状态未确认。')
     admin.tls_probe(dict(cfg,bind=p['ip']),attempts=1)
+    return cfg,state
+
+
+def verify_center_proxy(p):
+    import deploy_wizard as wizard
+    cfg,state=center_proxy_runtime(p)
     # The deployment-time exact user and configuration check is not reused
     # after cluster enrollment; only this command/stage expects one panel.
     return wizard.verify_center(p,cfg,state,wizard.existing_center_token(p,cfg),dial_host=p['ip'])
+
+
+def center_proxy_deploy_plan():
+    import deploy_wizard as wizard
+    return wizard.read_state()['plan']
+
+
+def stop_center_proxy():
+    if not os.path.lexists(CENTER_PROXY_STATE):
+        return
+    p=center_proxy_deploy_plan()
+    rec=boot.private_json(CENTER_PROXY_STATE)
+    center_proxy_plan(p,rec)
+    rec['phase']='stopping'
+    boot.save_to(CENTER_PROXY_STATE,rec)
+    cert.ok(['systemctl','disable','--now',CENTER_PROXY+'.socket'])
+    cert.ok(['systemctl','stop',CENTER_PROXY+'.service'])
+    if p['ip']+':2443' in proxy_addresses():
+        raise PublicError('反代公网监听未完全停止。')
+    rec['phase']='stopped'
+    boot.save_to(CENTER_PROXY_STATE,rec)
+
+
+def resume_center_proxy():
+    if not os.path.lexists(CENTER_PROXY_STATE):
+        return
+    p=center_proxy_deploy_plan()
+    rec=boot.private_json(CENTER_PROXY_STATE)
+    center_proxy_plan(p,rec)
+    if rec.get('phase')=='published' and cert.call(['systemctl','is-active',CENTER_PROXY+'.socket'])[1]=='active':
+        center_proxy_runtime(p)
+        return
+    if rec.get('phase') not in ('published','stopped'):
+        raise PublicError('反代存在未确认操作，禁止自动覆盖。')
+    center_proxy_profile(p)
+    if proxy_addresses()!=['127.0.0.1:2443']:
+        raise PublicError('反代启动前回环监听异常。')
+    rec['phase']='starting'
+    boot.save_to(CENTER_PROXY_STATE,rec)
+    try:
+        cert.ok(['systemctl','enable','--now',CENTER_PROXY+'.socket'])
+        rec['phase']='published'
+        boot.save_to(CENTER_PROXY_STATE,rec)
+        center_proxy_runtime(p)
+    except BaseException:
+        rec['phase']='failed'
+        boot.save_to(CENTER_PROXY_STATE,rec)
+        cert.call(['systemctl','disable','--now',CENTER_PROXY+'.socket'])
+        cert.call(['systemctl','stop',CENTER_PROXY+'.service'])
+        raise
 
 
 def install_center_proxy(p):

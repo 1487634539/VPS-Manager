@@ -2,8 +2,9 @@ name: Isolated Mihomo protocol data plane
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/core-lifecycle]
+    branches: [main, dev/core-lifecycle, dev/v0.7.0]
     paths:
+      - 'VERSION'
       - 'cluster_users.py'
       - 'node_registration.py'
       - 'node_planning.py'
