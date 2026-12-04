@@ -264,7 +264,7 @@ def usage(p,email):
     return inv.integer(d.get('usedTraffic'))
 
 
-def await_usage(p,email,minimum,timeout=45):
+def await_usage(p,email,minimum,timeout=90):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         value=usage(p,email)

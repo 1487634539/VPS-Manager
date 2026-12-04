@@ -170,8 +170,41 @@ def verify_result(master,worker,before,email,op,expected,target,*,lab=False,atte
                 time.sleep(1)
                 continue
             raise
-        require(baseline(after,exclude=email)==baseline(before,exclude=email),
-                '其他用户、固定入站或节点映射发生变化。')
+        if baseline(after,exclude=email)!=baseline(before,exclude=email):
+            if lab:
+                for role in ('master','worker'):
+                    a,b=before[role],after[role]
+                    if daily.stable(a,exclude=email)!=daily.stable(b,exclude=email):
+                        print('LAB baseline drift: '+role,flush=True)
+                        if set(a[1])!=set(b[1]):
+                            print('LAB inbound ID set changed',flush=True)
+                        for ident in sorted(set(a[1])&set(b[1])):
+                            old,new=a[1][ident],b[1][ident]
+                            fields=('remark','protocol','port','listen','excludeFromSub','shareAddr',
+                                    'shareAddrStrategy','subSortIndex','total','expiryTime','trafficReset',
+                                    'trafficResetDay','disableFlow','streamSettings','sniffing','enable')
+                            changed=[k for k in fields if old.get(k)!=new.get(k)]
+                            x,y=boot.obj(old['settings']),boot.obj(new['settings'])
+                            cx={c['email']:{k:v for k,v in c.items() if k!='updated_at'} for c in x['clients'] if c['email']!=email}
+                            cy={c['email']:{k:v for k,v in c.items() if k!='updated_at'} for c in y['clients'] if c['email']!=email}
+                            if set(cx)!=set(cy):
+                                changed.append('membership')
+                            for n in set(cx)&set(cy):
+                                changed.extend('client.'+k for k in ('created_at','enable','totalGB','expiryTime','id','uuid','password','auth','subId','flow','reset','trafficReset','trafficResetDay') if cx[n].get(k)!=cy[n].get(k))
+                                if cx[n]!=cy[n]:
+                                    changed.append('client.fields')
+                            if {k:v for k,v in x.items() if k!='clients'}!={k:v for k,v in y.items() if k!='clients'}:
+                                changed.append('settings.nonclient')
+                            if changed:
+                                print('LAB changed inbound fields: '+','.join(sorted(set(changed))),flush=True)
+                        if set(a[2])-{email}!=set(b[2])-{email}:
+                            print('LAB other user set changed',flush=True)
+                        for n in (set(a[2])&set(b[2]))-{email}:
+                            fields=('id','enable','totalGB','expiryTime','uuid','password','auth','subId','flow','createdAt','inboundIds','trafficReset','trafficResetDay','limitIp','limitHwid','comment','reset')
+                            changed=[k for k in fields if a[2][n].get(k)!=b[2][n].get(k)]
+                            if changed:
+                                print('LAB changed other account fields: '+','.join(changed),flush=True)
+            raise ClusterError('其他用户、固定入站或节点映射发生变化。')
         if op=='delete':
             if email not in after['au'] and email not in after['bu']:
                 return after

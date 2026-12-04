@@ -255,6 +255,9 @@ def cross_node(master,worker,protocol,binary,server):
         local_record=before['au']['labmaster']['client']
         fetch(worker,binary,with_credentials(wp,local_record,protocol),server,allowed=False)
         fetch(worker,binary,wp,server,allowed=True)
+        # Drain traffic from control users before taking the write baseline.
+        lab.await_usage(master,'labmaster',len(lab.PAYLOAD))
+        lab.await_usage(master,'labworker',len(lab.PAYLOAD))
         before=lab.synchronized(master,worker)
         email='labshared'
         body=lab.boot.payload(email,target,[protocol],1,0,'never',1)
