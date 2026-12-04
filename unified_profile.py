@@ -16,6 +16,7 @@ import cluster_users as cluster
 import daily_users as daily
 import existing_inventory as inv
 import subscription as sub
+import server_registry as registry
 
 ROOT=pathlib.Path('/var/backups/vps-manager/profiles')
 APPS={'AI':('openai','anthropic'),'GOOGLE':('google','youtube'),
@@ -114,14 +115,34 @@ def fetch_native(domain,port,subid,*,context=None,dial_host=None):
     return sub.fetch_yaml(domain,subid,connection_factory=connection)
 
 
+def region_defaults(c,items):
+    """Only reuse the regions for the exact verified panel identities."""
+    regions={x['guid']:x['region'] for x in items}
+    return {role:regions.get(c[key][0],'') for role,key in
+            (('MASTER','master'),('WORKER','worker'))}
+
+
+def ask_regions(c,*,ask=None):
+    ask=input if ask is None else ask
+    defaults=region_defaults(c,registry.load())
+    labels={}
+    for role,title in (('MASTER','主节点'),('WORKER','从节点')):
+        default=defaults[role]
+        labels[role]=(ask(title+'地区'+('（默认 '+default+'）' if default else '（如 JP、US-LA）')+'：').strip()
+                      or default).upper()
+    require(len(set(labels.values()))==2 and
+            all(re.fullmatch(registry.REGION,v) for v in labels.values()),
+            '地区标识无效或重复，请使用不同的地区代码（如 JP-TOK、JP-OSA）。')
+    return labels
+
+
 def export_profile(master,worker,c):
     cert.root_required()
     email=boot.name(input('用户标识：').strip())
     subid,want,regions=authorized(c,email)
     domain=cert.domain_name(input('主面板已发布订阅域名：').strip())
     port=boot.bounded_int(input('HTTPS 订阅端口（默认2096）：').strip() or '2096',1,65535)
-    labels={'MASTER':input('主节点地区（如 JP）：').strip().upper(),
-            'WORKER':input('从节点地区（如 US）：').strip().upper()}
+    labels=ask_regions(c)
     mode=input('导出 [1 Provider/2 直接节点]（默认1）：').strip() or '1'
     require(mode in ('1','2'),'导出方式无效。')
     print('将向指定 HTTPS 订阅域名发送此用户的私有 Sub ID；请确认这是受信主面板订阅入口。')

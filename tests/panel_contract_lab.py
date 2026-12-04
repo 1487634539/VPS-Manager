@@ -195,11 +195,12 @@ assert len(PAYLOAD)==256*1024
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.seen.add(self.path)
+        payload=b'probe' if self.path.startswith('/probe/') else PAYLOAD
         self.send_response(200)
-        self.send_header('Content-Length',str(len(PAYLOAD)))
+        self.send_header('Content-Length',str(len(payload)))
         self.end_headers()
         try:
-            self.wfile.write(PAYLOAD)
+            self.wfile.write(payload)
         except (BrokenPipeError,ConnectionResetError):
             pass
 
@@ -224,13 +225,14 @@ def trojan(p,inbound_id,password,server,*,allowed):
     """Real TLS/Trojan TCP request; no external destination or client binary."""
     row=next(r for r in p.api.get('inbounds/options') if r['id']==inbound_id)
     dest=server.server_address[1]
-    path='/'+secrets.token_hex(16)
+    path=('/' if allowed else '/probe/')+secrets.token_hex(16)
     request=('GET '+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode()
     frame=(hashlib.sha224(password.encode()).hexdigest().encode()+b'\r\n'
            +b'\x01\x01'+socket.inet_aton('127.0.0.1')+struct.pack('!H',dest)+b'\r\n'+request)
     context=ssl.create_default_context(cafile=str(p.folder/'fullchain.pem'))
     context.set_alpn_protocols(['http/1.1'])
     success=False
+    expected=PAYLOAD if allowed else b'probe'
     # TLS verification failure is not evidence of authorization denial.
     with socket.create_connection(('127.0.0.1',row['port']),timeout=5) as raw:
         with context.wrap_socket(raw,server_hostname=DOMAIN) as tls:
@@ -239,7 +241,7 @@ def trojan(p,inbound_id,password,server,*,allowed):
                 response=http.client.HTTPResponse(tls)
                 try:
                     response.begin()
-                    success=response.status==200 and response.read(len(PAYLOAD)+1)==PAYLOAD
+                    success=response.status==200 and response.read(len(expected)+1)==expected
                 finally:
                     response.close()
             except (OSError,http.client.HTTPException):
@@ -303,11 +305,14 @@ def data_plane(master,worker,local,one,selected,after,server):
     # A third transfer crosses the shared cap, while neither physical node
     # alone has transferred the quota. Poll only, never fake traffic in SQLite.
     trojan(worker,one,pw,server,allowed=True)
-    await_usage(master,'labmeter',3*size)
+    third=await_usage(master,'labmeter',3*size)
+    check(third<3*size+48*1024,'combined count exceeded expected traffic')
     STAGE='actual exhausted quota denies both endpoints'
     # Upstream enforcement is eventual; configuration enable flags alone
     # cannot establish denial. Wait for the master/worker data planes.
     deadline=time.monotonic()+65
+    # Denial attempts request only a few bytes, never another bulk transfer.
+    # This prevents a delayed global check from exhausting a local quota.
     while True:
         try:
             trojan(master,local,pw,server,allowed=False)

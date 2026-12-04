@@ -61,6 +61,24 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('GEOSITE,openai,AI',result['rules'])
         self.assertEqual(result['rules'][-1],'MATCH,PROXY')
 
+    def test_region_defaults_by_verified_identity(self):
+        c={'master':('m',{},{}),'worker':('w',{}, {})}
+        items=[{'guid':'other','region':'FR'},{'guid':'w','region':'US-LA'},
+               {'guid':'m','region':'JP'}]
+        self.assertEqual(p.region_defaults(c,items),{'MASTER':'JP','WORKER':'US-LA'})
+        with patch.object(p.registry,'load',return_value=items):
+            self.assertEqual(p.ask_regions(c,ask=lambda _:''),{'MASTER':'JP','WORKER':'US-LA'})
+
+    def test_region_missing_or_duplicate(self):
+        c={'master':('m',{},{}),'worker':('w',{}, {})}
+        with patch.object(p.registry,'load',return_value=[]):
+            with self.assertRaises(p.cluster.ClusterError):
+                p.ask_regions(c,ask=lambda _:'')
+            with self.assertRaises(p.cluster.ClusterError):
+                p.ask_regions(c,ask=lambda _:'JP')
+            choices=iter(['jp','us-la'])
+            self.assertEqual(p.ask_regions(c,ask=lambda _:next(choices)),{'MASTER':'JP','WORKER':'US-LA'})
+
     def test_direct(self):
         result=self.make('direct')
         self.assertNotIn('proxy-providers',result)
