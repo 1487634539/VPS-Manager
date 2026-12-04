@@ -125,7 +125,7 @@ def target_entries():
         return cfg['panels']
     if os.path.lexists(panel.RESULT):
         import managed_panel as managed
-        a=managed.local_api()
+        a=managed.local_api().api
         return [{'guid':registry.identity(a),'region':'LOCAL','url':'https://'+a.host+':'+str(a.port)+a.path,
                  'token':a.token,'loopback':True}]
     return []
@@ -184,6 +184,7 @@ def collect(thresholds,entries=None):
             'notes':['用户统计可能已含全局流量，禁止跨面板相加。','API 健康不等于外部代理认证。']}
     report['warnings']=warnings(report,thresholds)
     if issue: report['warnings'].append(issue)
+    elif not entries: report['warnings'].append('没有已受管面板凭据；本次仅巡检本机系统。')
     return report
 
 def display(report):

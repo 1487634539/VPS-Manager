@@ -30,12 +30,12 @@ GROUPS=(
   ('启用证书自动重载','cert-reload-enable'),('自动重载状态','cert-reload-status'),
   ('停止自动重载','cert-reload-disable'))),
  ('安全及系统运维',(
-  ('系统状态','status'),('防火墙试运行','firewall'),
+  ('一键健康巡检','ops-audit'),('巡检历史及任务状态','ops-history'),('启用/配置定时巡检及备份','ops-schedule'),('停止定时运维','ops-disable'),('系统状态','status'),('防火墙试运行','firewall'),
   ('新 SSH 会话确认','firewall-keep'),('开机持久化','firewall-persist'),
   ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
   ('移除运行规则','firewall-rollback'))),
  ('备份管理',(
-  ('本机 SQLite 与配置备份','backup'),)),
+  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('旧版单机归档','backup'),)),
  ('工具设置及高级诊断',(
   ('角色与 API 模式','setup'),('部署预检','preflight'),
   ('系统初始化','system-init'),('API 只读检查','api-check'),
