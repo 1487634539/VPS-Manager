@@ -94,17 +94,21 @@ def private_json(path):
 
 
 def save(data,initial=False):
+    return save_to(STATE,data,initial)
+
+
+def save_to(path,data,initial=False):
     if initial:
-        panel_install.write_private(STATE,data)
+        panel_install.write_private(path,data)
         return
-    fd,temp=tempfile.mkstemp(prefix='.bootstrap-client-',dir=STATE.parent)
+    fd,temp=tempfile.mkstemp(prefix='.bootstrap-client-',dir=path.parent)
     try:
         with os.fdopen(fd,'w') as f:
             json.dump(data,f,ensure_ascii=False,indent=2)
             f.write('\n')
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp,STATE)
+        os.replace(temp,path)
     finally:
         pathlib.Path(temp).unlink(missing_ok=True)
 
@@ -153,7 +157,7 @@ def check_version(api):
         raise ClientError('发现远端节点，本版本不允许写入。')
 
 
-def draft_catalog(api):
+def draft_catalog(api,allow_published=False):
     check_version(api)
     journal=private_json(drafts.JOURNAL)
     if journal.get('phase')!='drafts-created' or journal.get('pending') is not None:
@@ -176,7 +180,7 @@ def draft_catalog(api):
         protocol=row.get('protocol')
         if protocol not in PROTOCOLS or row.get('port')!=PROTOCOLS[protocol][1]:
             raise ClientError('入站协议或端口与模板不同。')
-        if (row.get('remark')!=entry.get('remark') or row.get('excludeFromSub') is not True
+        if (row.get('remark')!=entry.get('remark') or type(row.get('excludeFromSub')) is not bool or (not allow_published and row.get('excludeFromSub') is not True)
             or type(row.get('enable')) is not bool or row.get('total')!=0 or row.get('expiryTime')!=0):
             raise ClientError('入站关键字段已变化，停止。')
         if not isinstance(obj(row.get('settings')).get('clients'),list):
