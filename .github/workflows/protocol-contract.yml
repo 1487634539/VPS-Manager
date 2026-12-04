@@ -1,0 +1,25 @@
+name: Isolated Mihomo protocol data plane
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/core-lifecycle]
+    paths:
+      - 'tests/protocol_contract_lab.py'
+      - 'tests/panel_contract_lab.py'
+      - 'inbound_drafts.py'
+      - 'bootstrap_client.py'
+      - 'daily_users.py'
+      - '.github/workflows/protocol-contract.yml'
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [vless, hysteria, tuic, trojan]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/protocol_contract_lab.py ${{ matrix.protocol }}

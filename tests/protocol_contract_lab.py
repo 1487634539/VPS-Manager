@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Isolated, real Mihomo client smoke test per protocol. Never use on a VPS."""
+import base64
+import contextlib
+import gzip
+import http.client
+import json
+import os
+import pathlib
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import panel_contract_lab as lab
+
+MIHOMO_URL='https://github.com/MetaCubeX/mihomo/releases/download/v1.19.17/mihomo-linux-amd64-compatible-v1.19.17.gz'
+MIHOMO_SHA='960d48079d4e4a23e7aa35fbd1b7e523cff35000f15f40caf5d97a0bd5333cfb'
+PROTOCOLS=('vless','hysteria','tuic','trojan')
+STAGE='guard'
+
+
+@contextlib.contextmanager
+def process(args,env,cwd):
+    # No raw logs, configs or secrets in CI artifacts.
+    with subprocess.Popen([str(x) for x in args],env=env,cwd=cwd,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as p:
+        try:
+            yield p
+        finally:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def ready(p,port,timeout=15):
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        lab.check(p.poll() is None,'fixture process exited')
+        try:
+            with socket.create_connection(('127.0.0.1',port),timeout=1):
+                return
+        except OSError:
+            time.sleep(.2)
+    raise RuntimeError('fixture listener not ready')
+
+
+def keys(p):
+    private=p.folder/'reality-key.der'
+    public=p.folder/'reality-public.der'
+    pfx=['openssl']
+    lab.command(pfx+['genpkey','-algorithm','X25519','-outform','DER','-out',private],p.env,p.folder)
+    lab.command(pfx+['pkey','-inform','DER','-in',private,'-pubout','-outform','DER','-out',public],p.env,p.folder)
+    def raw(path,prefix):
+        data=path.read_bytes()
+        lab.check(data.startswith(bytes.fromhex(prefix)) and len(data)==len(bytes.fromhex(prefix))+32,'X25519 DER shape unexpected')
+        return base64.urlsafe_b64encode(data[-32:]).decode().rstrip('=')
+    return raw(private,'302e020100300506032b656e04220420'),raw(public,'302a300506032b656e032100')
+
+
+def udp_port():
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+        sock.bind(('127.0.0.1',0))
+        return sock.getsockname()[1]
+
+
+def fixture(p,protocol,decoy):
+    pair=keys(p) if protocol=='vless' else ('a'*43,'b'*43)
+    short=secrets.token_hex(8)
+    body=next(x for x in lab.drafts.payloads('Lab',lab.DOMAIN,'target.lab.test',p.folder,pair,short)
+              if x['protocol']==protocol)
+    dest_port=udp_port() if protocol in ('hysteria','tuic') else lab.port()
+    body.update(port=dest_port,listen='127.0.0.1',remark='Lab-'+protocol)
+    if protocol=='vless':
+        reality=body['streamSettings']['realitySettings']
+        reality.update(target='127.0.0.1:'+str(decoy),serverNames=[lab.DOMAIN])
+    row=p.request('inbounds/add',body)
+    ident=lab.inv.integer(row['id'],1)
+    p.request('inbounds/setEnable/'+str(ident),{'enable':False})
+    record=lab.boot.payload('labclient',[ident],[protocol],1,0,'never',1)
+    before=lab.users.snapshot(p.user)
+    p.user.write('add','labclient',record)
+    lab.users.verify_change(p.user,before,'labclient','add',record['client'],[ident],None)
+    p.request('inbounds/setEnable/'+str(ident),{'enable':True})
+    actual=p.user.read('detail','labclient')['client']
+    proxy={'name':'LAB','type':{'hysteria':'hysteria2'}.get(protocol,protocol),
+           'server':'127.0.0.1','port':dest_port,'udp':True}
+    if protocol=='vless':
+        proxy.update(uuid=actual['uuid'],flow=lab.boot.FLOW,tls=True,network='tcp',
+                     servername=lab.DOMAIN,**{'client-fingerprint':'chrome',
+                     'reality-opts':{'public-key':pair[1],'short-id':short}})
+    else:
+        proxy.update(sni=lab.DOMAIN,fingerprint=p.pin,**{'skip-cert-verify':False})
+        if protocol=='hysteria':
+            proxy.update(password=actual['auth'],alpn=['h3'])
+        elif protocol=='tuic':
+            proxy.update(uuid=actual['uuid'],password=actual['password'],alpn=['h3'],
+                         **{'udp-relay-mode':'native','congestion-controller':'bbr'})
+        else:
+            proxy.update(password=actual['password'],alpn=['http/1.1'])
+    return ident,proxy
+
+
+def download_client(root):
+    packed=root/'mihomo.gz'
+    lab.panel.download(MIHOMO_URL,packed,80*1024*1024)
+    lab.check(lab.panel.file_sha(packed)==MIHOMO_SHA,'Mihomo archive SHA256 mismatch')
+    binary=root/'mihomo'
+    with gzip.open(packed,'rb') as src,binary.open('wb') as dst:
+        remaining=150*1024*1024
+        while chunk:=src.read(1024*1024):
+            remaining-=len(chunk)
+            lab.check(remaining>=0,'Mihomo unpacked limit exceeded')
+            dst.write(chunk)
+    binary.chmod(0o700)
+    return binary
+
+
+def fetch(p,binary,proxy,server,*,allowed):
+    """A real client process; only request the ephemeral HTTP origin."""
+    with tempfile.TemporaryDirectory(dir=p.folder) as tmp:
+        folder=pathlib.Path(tmp)
+        listen=lab.port()
+        config={'mixed-port':listen,'bind-address':'127.0.0.1','allow-lan':False,
+                'mode':'rule','log-level':'silent','ipv6':False,
+                'proxies':[proxy],'rules':['MATCH,LAB']}
+        path=folder/'config.yaml'
+        path.write_text(json.dumps(config))
+        env=dict(p.env,DISABLE_EMBED_CA='true',SSL_CERT_FILE=str(p.folder/'fullchain.pem'))
+        with process([binary,'-d',folder,'-f',path],env,folder) as client:
+            ready(client,listen)
+            # Only retry positive reads with independent paths; never write APIs here.
+            until=time.monotonic()+25 if allowed else time.monotonic()
+            while True:
+                token=('/' if allowed else '/probe/')+secrets.token_hex(16)
+                url='http://127.0.0.1:'+str(server.server_address[1])+token
+                conn=http.client.HTTPConnection('127.0.0.1',listen,timeout=6)
+                good=False
+                try:
+                    conn.request('GET',url,headers={'Connection':'close'})
+                    response=conn.getresponse()
+                    expected=lab.PAYLOAD if allowed else b'probe'
+                    good=response.status==200 and response.read(len(expected)+1)==expected
+                except (OSError,http.client.HTTPException):
+                    pass
+                finally:
+                    conn.close()
+                if not allowed:
+                    lab.check(not good and token not in server.seen,'unauthorized client reached origin')
+                    lab.check(client.poll() is None,'client crashed instead of denying request')
+                    return
+                if good and token in server.seen:
+                    return
+                if time.monotonic()>=until:
+                    raise RuntimeError('authorized Mihomo request did not reach origin')
+                time.sleep(1)
+
+
+def exercise(p,protocol,binary,server):
+    global STAGE
+    decoy=lab.port()
+    args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),'-cert',p.folder/'fullchain.pem',
+          '-key',p.folder/'privkey.pem','-tls1_3','-alpn','h2,http/1.1','-www']
+    with process(args,p.env,p.folder) as proc:
+        ready(proc,decoy)
+        STAGE='create protocol inbound and user'
+        ident,proxy=fixture(p,protocol,decoy)
+        STAGE='authorized actual client'
+        fetch(p,binary,proxy,server,allowed=True)
+        # Wrong credential while the same listener and valid client remain usable.
+        bad=dict(proxy)
+        if protocol in ('vless','tuic'):
+            bad['uuid']=str(uuid.uuid4())
+        else:
+            bad['password']=secrets.token_hex(24)
+        STAGE='wrong credential rejected'
+        fetch(p,binary,bad,server,allowed=False)
+        fetch(p,binary,proxy,server,allowed=True)
+        STAGE='real user disable and enable'
+        lab.edit(p,'labclient',{'enable':False})
+        fetch(p,binary,proxy,server,allowed=False)
+        lab.edit(p,'labclient',{'enable':True})
+        fetch(p,binary,proxy,server,allowed=True)
+        STAGE='actual traffic accounting'
+        lab.await_usage(p,'labclient',len(lab.PAYLOAD))
+        print('LIVE MIHOMO '+protocol+': authentication, denial, disable/enable, traffic passed',flush=True)
+
+
+def main():
+    global STAGE
+    lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
+              os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.geteuid()!=0,
+              'requires disposable GitHub-hosted runner')
+    lab.check(len(sys.argv)==2 and sys.argv[1] in PROTOCOLS,'invalid protocol')
+    rootpath=pathlib.Path(os.environ['RUNNER_TEMP'])
+    lab.check(rootpath.is_dir() and not rootpath.is_symlink(),'runner temp unavailable')
+    os.umask(0o077)
+    env={k:v for k,v in os.environ.items() if not k.startswith(('XUI_','LD_','NODE_TOKEN_'))}
+    with tempfile.TemporaryDirectory(prefix='vps-protocol-',dir=rootpath) as tmp:
+        root=pathlib.Path(tmp)
+        STAGE='download pinned binaries'
+        binary=download_client(root)
+        archive=root/'release.tar.gz'
+        lab.panel.download(lab.panel.UPSTREAM+'/x-ui-linux-amd64.tar.gz',archive,lab.panel.MAX_ARCHIVE)
+        lab.check(lab.panel.file_sha(archive)==lab.SHA,'release SHA256 mismatch')
+        unpack=root/'unpack'
+        unpack.mkdir()
+        source=lab.panel.unpack(archive,unpack)
+        with lab.origin() as server,lab.LabPanel(source,root/'panel',env,server.server_address[1]) as p:
+            exercise(p,sys.argv[1],binary,server)
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as exc:
+        print('LIVE MIHOMO FAILED at '+STAGE+' ('+type(exc).__name__+')',file=sys.stderr)
+        if isinstance(exc,(RuntimeError,lab.users.UserError,lab.boot.ClientError)):
+            print(str(exc),file=sys.stderr)
+        sys.exit(1)
