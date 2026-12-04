@@ -54,7 +54,10 @@ def node_view(master,worker_guid,*,lab=False,paused=False):
     require(n.get('inboundSyncMode')=='selected' and isinstance(tags,list) and bool(tags)
             and len(tags)==len(set(tags)) and all(nodes.valid_tag(t) for t in tags),
             '必须采用明确的 selected tag 范围。')
-    return inv.integer(n.get('id'),1),sorted(tags)
+    address=inv.identifier(n.get('address'))
+    if not lab:
+        require(cert.domain_name(address)==address,'从节点注册地址必须是规范 HTTPS 域名。')
+    return inv.integer(n.get('id'),1),sorted(tags),address
 
 
 def embedded(row):
@@ -87,7 +90,9 @@ def capture(master,worker,*,lab=False,paused=False):
     a=reg.snap(master,remote=True)
     b=reg.snap(worker)
     require(a[0]!=b[0],'同一面板不能作为主从。')
-    ident,tags=node_view(master,b[0],lab=lab,paused=paused)
+    ident,tags,address=node_view(master,b[0],lab=lab,paused=paused)
+    if not lab:
+        require(address==worker.host,'主面板登记的从节点域名与已核验的从面板连接域名不同。')
     mapping=mapping_for(a,b,ident,tags)
     au=reg.validated_users(master,a)
     bu=reg.validated_users(worker,b,allow_unattached=True)
@@ -135,14 +140,14 @@ def capture(master,worker,*,lab=False,paused=False):
                 if value:
                     require(value not in owner or owner[value]==email,'跨面板认证或订阅标识冲突。')
                     owner[value]=email
-    require(node_view(master,b[0],lab=lab,paused=paused)==(ident,tags),'读取期间节点范围变化。')
-    return {'master':a,'worker':b,'au':au,'bu':bu,'mapping':mapping,'node':ident,'tags':tags}
+    require(node_view(master,b[0],lab=lab,paused=paused)==(ident,tags,address),'读取期间节点范围或地址变化。')
+    return {'master':a,'worker':b,'au':au,'bu':bu,'mapping':mapping,'node':ident,'tags':tags,'node_address':address}
 
 
 def baseline(c,exclude=None):
     return boot.digest({'master':daily.stable(c['master'],exclude=exclude),
                         'worker':daily.stable(c['worker'],exclude=exclude),
-                        'mapping':c['mapping'],'node':c['node'],'tags':c['tags']})
+                        'mapping':c['mapping'],'node':c['node'],'tags':c['tags'],'node_address':c['node_address']})
 
 
 def quota_report(c,email):

@@ -167,6 +167,21 @@ class ProfileTests(unittest.TestCase):
             choices=iter(['jp','us-la'])
             self.assertEqual(p.ask_regions(c,ask=lambda _:next(choices)),{'MASTER':'JP','WORKER':'US-LA'})
 
+    def test_resolve_remote_node_and_local_custom(self):
+        cdata={'master':('a',{1:{'shareAddrStrategy':'custom','shareAddr':'jp.example.com'},
+                             2:{'shareAddrStrategy':'node','shareAddr':'','nodeId':8}},{}),
+               'mapping':{3:2},'node':8,'node_address':'us.example.com'}
+        rows=p.resolved_rows(cdata,[1,2])
+        self.assertEqual(rows[1]['shareAddr'],'jp.example.com')
+        self.assertEqual(rows[2]['shareAddr'],'us.example.com')
+        self.assertEqual(cdata['master'][1][2]['shareAddr'],'')
+        cdata['master'][1][2]['nodeId']=9
+        with self.assertRaises(c.ClusterError):
+            p.resolved_rows(cdata,[2])
+        cdata['master'][1][1]['shareAddrStrategy']='node'
+        with self.assertRaises(c.ClusterError):
+            p.resolved_rows(cdata,[1])
+
     def test_direct(self):
         result=self.make('direct')
         self.assertNotIn('proxy-providers',result)

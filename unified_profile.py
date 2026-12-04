@@ -28,6 +28,26 @@ def require(ok,msg):
         raise cluster.ClusterError(msg)
 
 
+def resolved_rows(c,ids):
+    """Accept only explicit custom domains or the verified registered remote host.
+    Never guess a local fallback or derive addresses from untrusted YAML.
+    """
+    rows=c['master'][1]
+    result={}
+    for i in ids:
+        row=rows[i]
+        strategy=row.get('shareAddrStrategy')
+        if strategy=='custom':
+            address=cert.domain_name(row['shareAddr'])
+        elif strategy=='node' and row.get('nodeId')==c['node'] and i in c['mapping'].values():
+            require(row.get('shareAddr')=='','node 策略的额外分享地址需人工核对。')
+            address=cert.domain_name(c['node_address'])
+        else:
+            raise cluster.ClusterError('本机或 listen 策略地址不能唯一核对；请使用明确的 custom 域名。')
+        result[i]=dict(row,shareAddr=address)
+    return result
+
+
 def authorized(c,email):
     require(email in c['au'],'用户不存在。')
     d=c['au'][email]
@@ -43,6 +63,7 @@ def authorized(c,email):
     require(bool(ids) and all(rows[i].get('enable') is True and rows[i].get('excludeFromSub') is False for i in ids),
             '授权入站未全部启用并发布。')
     require(re.fullmatch(r'[0-9a-f]{32}',r.get('subId','')) is not None,'仅支持随机32位 Sub ID。')
+    rows=resolved_rows(c,ids)
     want=sub.expected_proxies(rows,r,ids)
     regions={}
     for i in ids:

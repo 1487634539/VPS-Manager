@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real hourly reset at a private fixture's local clock boundary.
+"""Real daily reset at a private fixture's local clock boundary.
 No global clock adjustment, production credentials, simulated byte counters,
 or manual reset API call. Both panels use independent temporary TZ files.
 """
@@ -45,8 +45,8 @@ def run(master,worker,server,boundary):
         lab.cluster.precheck(before,email,op,expected,target)
         return lab.cluster.mutations(master.user,before,email,op,expected,target,
             lambda o,e,t:lab.cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
-    # Independent controls: never reset, and a deliberately disabled hourly user.
-    for email,cycle in (('cycleactive','hourly'),('cyclemanual','hourly'),('cyclenever','never')):
+    # Independent controls: never reset, and a deliberately disabled daily user.
+    for email,cycle in (('cycleactive','daily'),('cyclemanual','daily'),('cyclenever','never')):
         body=lab.boot.payload(email,target,['trojan'],1,0,cycle,1)
         before=mutate(before,email,'add',body['client'])
         pw=body['client']['password']
@@ -68,7 +68,7 @@ def run(master,worker,server,boundary):
             break
         time.sleep(1)
     else:
-        raise RuntimeError('native hourly reset did not reach both panels')
+        raise RuntimeError('native daily reset did not reach both panels')
     after=lab.synchronized(master,worker)
     for n,v in control.items():
         lab.check(lab.usage(master,n)==v,'unrelated or manually disabled account was reset')
@@ -79,7 +79,7 @@ def run(master,worker,server,boundary):
     lab.trojan(master,local,pw,server,allowed=True)
     lab.trojan(worker,remote,pw,server,allowed=True)
     lab.await_usage(master,'cycleactive',2*len(lab.PAYLOAD))
-    print('LIVE PERIODIC hourly master scheduler resets both counters; manual disable and never-reset controls preserved',flush=True)
+    print('LIVE PERIODIC daily master scheduler resets both counters; manual disable and never-reset controls preserved',flush=True)
 
 
 def main():
@@ -98,11 +98,11 @@ def main():
         unpack=root/'unpack'
         unpack.mkdir()
         source=lab.panel.unpack(archive,unpack)
-        # Choose a local hourly boundary about 4 minutes ahead without
+        # Choose a local daily boundary about 4 minutes ahead without
         # modifying host clock or system timezone.
         boundary=(int(time.time())//60+5)*60
-        minute=(boundary//60)%60
-        offset=-minute
+        minute=(boundary//60)%1440
+        offset=-minute if minute<=720 else 1440-minute
         me=dict(env,TZ=zone(root,'LabMaster',offset))
         we=dict(env,TZ=zone(root,'LabWorker',offset+30))
         with lab.origin() as server,lab.LabPanel(source,root/'master',me,server.server_address[1]) as master,lab.LabPanel(source,root/'worker',we,server.server_address[1]) as worker:
