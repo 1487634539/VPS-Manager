@@ -19,6 +19,7 @@ GROUPS=(
   ('首个用户初始化（新测试机）','client-create'))),
  ('订阅管理',(
   ('统一在线订阅中心（测试）','subscription-center'),
+  ('在线订阅中心一键只读诊断','subscription-center-audit'),
   ('订阅及 DNS 路由模板','subscription-template'),
   ('本地订阅配置','subscription-setup'),('订阅验证','subscription-verify'),
   ('公网订阅发布（测试）','public-subscription'),
