@@ -63,6 +63,7 @@ def snapshot(src,dst):
 def safe_rel(s):
     require(isinstance(s,str) and 0<len(s)<=1024 and not any(ord(c)<32 or ord(c)==127 for c in s),'清单路径异常。')
     p=pathlib.PurePosixPath(s)
+    require(bool(p.parts),'清单路径为空。')
     require(not p.is_absolute() and '..' not in p.parts and str(p)==s and p.parts[0] in ('panels','config'),'清单路径越界。')
     return p
 
@@ -96,9 +97,9 @@ def copy_config(src,dst,root,rows,budget):
     dst.chmod(0o600);record_file(dst,root,rows,budget,stat.S_IMODE(s.st_mode))
 
 def verify(folder):
-    require(folder.is_dir() and not folder.is_symlink(),'备份目录异常。')
+    require(folder.is_dir() and not folder.is_symlink() and not folder.stat().st_mode&0o077,'备份目录或私有权限异常。')
     path=folder/'manifest.json'
-    require(regular(path).st_size<=16*1024**2,'清单过大。')
+    st=regular(path);require(not st.st_mode&0o077 and st.st_size<=16*1024**2,'清单权限或大小异常。')
     m=json.loads(path.read_text())
     require(set(m)=={'schema','created_utc','panels','files','missing','scope'} and m['schema']==1,'清单格式异常。')
     require(isinstance(m['files'],list) and len(m['files'])<=20000 and isinstance(m['panels'],list) and 0<len(m['panels'])<=8,'备份数量异常。')
@@ -112,7 +113,7 @@ def verify(folder):
         for parent in q.parents:
             if parent==folder: break
             require(parent.is_dir() and not parent.is_symlink(),'备份中间路径异常。')
-        s=regular(q);require(s.st_size==x['bytes'] and sha(q)==x['sha256'],'备份摘要不一致。')
+        s=regular(q);require(not s.st_mode&0o077 and s.st_size==x['bytes'] and sha(q)==x['sha256'],'备份摘要不一致。')
         total+=s.st_size;require(total<=MAX,'备份大小超限。');expected.add(str(p))
     actual=set()
     for q in folder.rglob('*'):

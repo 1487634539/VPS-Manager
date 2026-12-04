@@ -185,6 +185,15 @@ def collect(thresholds,entries=None):
     report['warnings']=warnings(report,thresholds)
     if issue: report['warnings'].append(issue)
     elif not entries: report['warnings'].append('没有已受管面板凭据；本次仅巡检本机系统。')
+    if os.path.lexists(center.CONFIG):
+        try:
+            cfg=center.load();state=center.state_for(cfg)
+            require(state['phase']=='verified','订阅中心状态未核验。')
+            center.tls_probe(cfg,attempts=1)
+            report['subscription_https']='verified'
+        except Exception:
+            report['subscription_https']='unknown-or-failed'
+            report['warnings'].append('独立订阅 HTTPS 或无效能力拒绝检查未通过')
     return report
 
 def display(report):

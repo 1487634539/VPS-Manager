@@ -947,17 +947,27 @@ def recover():
 UPGRADE=pathlib.Path('/etc/vps-manager/fleet-service-upgrade.json')
 
 
+def upgrade_record():
+    if reload.SCRIPT.parent.name=='0.9.0':
+        if os.path.lexists(UPGRADE):
+            require(boot.private_json(UPGRADE).get('phase')=='verified','旧服务迁移尚未确认。')
+        return UPGRADE.with_name('fleet-service-upgrade-0.9.0.json')
+    return UPGRADE
+
+
 def upgrade_plan():
     p=transition.local_plan()
     s,cfg,c=transition.topology()
-    require('fleet' not in s and len(cfg['panels'])==2,'仅迁移 v0.7.0 首次一主一从记录。')
+    if reload.SCRIPT.parent.name=='0.8.0':
+        require('fleet' not in s and len(cfg['panels'])==2,'仅迁移 v0.7.0 首次一主一从记录。')
+    else:
+        transition.validate_fleet(s,cfg,c)
     check_journals(c)
     old=boot.private_json(reload.STATE)
     old_script=pathlib.Path(old['script'])
     current=reload.SCRIPT
-    require(old_script==pathlib.Path('/opt/vps-manager/releases/0.7.0/cert_reload.py')
-            and current==pathlib.Path('/opt/vps-manager/releases/0.8.0/cert_reload.py'),
-            '仅允许已安装的 v0.7.0 → v0.8.0 固定路径服务迁移。')
+    require((str(old_script),str(current)) in {(f'/opt/vps-manager/releases/{a}/cert_reload.py',f'/opt/vps-manager/releases/{b}/cert_reload.py')
+            for a,b in (('0.7.0','0.8.0'),('0.8.0','0.9.0'))},'仅允许已审查的相邻固定路径迁移。')
     require(old.get('phase')=='armed' and old.get('pending') is None and old.get('plan')==s['binding']
             and old.get('loaded')==reload.snapshots(s['binding']['domains']),'旧重载基线未确认。')
     reload.verify(s['binding'])
@@ -995,21 +1005,22 @@ def upgrade_plan():
 
 def upgrade():
     cert.root_required()
-    require(not os.path.lexists(UPGRADE),'已有服务升级记录；禁止覆盖或自动重试。')
+    record_path=upgrade_record()
+    require(not os.path.lexists(record_path),'已有服务升级记录；禁止覆盖或自动重试。')
     review=upgrade_plan()
-    print('只迁移本工具 v0.7.0 的主机证书检查、独立订阅和可选反代固定版本单元；不改 x-ui、DNS 或代理用户。')
+    print('只迁移本工具相邻版本的主机证书检查、独立订阅和可选反代固定单元；不改 x-ui、DNS 或代理用户。')
     if input('确认备份并短暂停止旧服务？[YES]：').strip()!='YES':
         return False
     with cert.locked(),center.locked(),drafts.lock():
         fresh=upgrade_plan()
         require(fresh[1:3]==review[1:3] and cluster.baseline(fresh[3])==cluster.baseline(review[3])
-                and fresh[4:]==review[4:] and not os.path.lexists(UPGRADE),'确认期间服务或拓扑变化。')
+                and fresh[4:]==review[4:] and not os.path.lexists(record_path),'确认期间服务或拓扑变化。')
         p,s,cfg,c,old,cs,proxy,old_units,new_units=fresh
         backup=drafts.backup_database()
         record={'schema':1,'phase':'pending','master':s['master'],'transition':s,'old_reload':old,
                 'old_center':cs,'old_proxy':proxy,'old_units':old_units,'new_units':new_units,
                 'config_hash':boot.digest(cfg),'topology':cluster.baseline(c),'backup':str(backup)}
-        boot.save_to(UPGRADE,record,initial=True)
+        boot.save_to(record_path,record,initial=True)
         s=dict(s,phase='upgrade-pending')
         boot.save_to(transition.STATE,s)
         try:
@@ -1044,13 +1055,13 @@ def upgrade():
             cert.ok(['systemctl','enable','--now',reload.NAME+'.timer'])
             require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','重载任务未恢复。')
             record['phase']='verified'
-            boot.save_to(UPGRADE,record)
+            boot.save_to(record_path,record)
         except BaseException:
             s['phase']='upgrade-failed'
             record['phase']='failed'
             with contextlib.suppress(Exception):
                 boot.save_to(transition.STATE,s)
-                boot.save_to(UPGRADE,record)
+                boot.save_to(record_path,record)
             with contextlib.suppress(Exception):
                 cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
             with contextlib.suppress(Exception):

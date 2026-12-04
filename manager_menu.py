@@ -35,9 +35,9 @@ GROUPS=(
   ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
   ('移除运行规则','firewall-rollback'))),
  ('备份管理',(
-  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('旧版单机归档','backup'),)),
+  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
  ('工具设置及高级诊断',(
-  ('角色与 API 模式','setup'),('部署预检','preflight'),
+  ('工具更新包校验暂存','ops-update-stage'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('角色与 API 模式','setup'),('部署预检','preflight'),
   ('系统初始化','system-init'),('API 只读检查','api-check'),
   ('3X-UI 安装','panel-install'),('3X-UI 状态','panel-status'),
   ('独立创建部署计划','deploy-plan')))
@@ -90,7 +90,7 @@ FLEET_GROUP=(
  ('管理端点、Token 及地区变更','fleet-endpoint'),('地址迁移：准备维护','fleet-endpoint-prepare'),('地址迁移：提交新端点','fleet-endpoint-commit'),('地址迁移：取消并核验旧端点','fleet-endpoint-cancel'),('修改管理名称','node-rename'),
  ('同步维护暂停/恢复','node-sync-control'),('不可逆空闲节点退役','node-decommission'),
  ('主从状态及恢复','cluster-join-status'),('恢复已确认变更后的服务','fleet-recover'),
- ('恢复首次接入服务','cluster-join-recover'),('迁移 v0.7 固定服务路径','fleet-upgrade'),
+ ('恢复首次接入服务','cluster-join-recover'),('迁移相邻版本主机固定服务路径','fleet-upgrade'),
  ('独立测试扩大同步范围','node-expand-scope'),
  ('独立测试空节点移除','node-remove-empty'),
 )
