@@ -80,6 +80,18 @@ class Upgrade(unittest.TestCase):
         for v,p,t in [('0.8.0',set(),None),('1.0.0',{'0.9.0'},None),('0.9.0',set(),'0.8.0')]:
             with self.assertRaises(monitor.OpsError): n(v,p,t,False)
 
+    def test_one_entry_drives_all_confirmed_stages(self):
+        with patch.object(upgrade,'inspect',side_effect=[{'action':a} for a in ('timer','master','switch','ready')]), \
+             patch.object(upgrade,'migrate_timer',return_value=True) as timer,patch.object(upgrade.fleet,'upgrade',return_value=True) as master, \
+             patch.object(upgrade.update,'switch',return_value=True) as switch:
+            self.assertTrue(upgrade.run())
+            timer.assert_called_once_with();master.assert_called_once_with();switch.assert_called_once_with(target='1.0.0')
+
+    def test_nonprogress_refuses_replay(self):
+        with patch.object(upgrade,'inspect',return_value={'action':'timer'}),patch.object(upgrade,'migrate_timer',return_value=True) as timer:
+            with self.assertRaises(monitor.OpsError): upgrade.run()
+            timer.assert_called_once_with()
+
     def test_cancel_stops_workflow(self):
         with patch.object(upgrade,'inspect',return_value={'action':'timer'}),patch.object(upgrade,'migrate_timer',return_value=False), \
              patch.object(upgrade,'status') as status,patch.object(upgrade.fleet,'upgrade') as other:

@@ -2,9 +2,12 @@ name: Isolated 3X-UI API contract
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/multiuser-integration, dev/cluster-profile, dev/core-lifecycle, dev/v0.7.0, dev/v0.8.0, dev/v0.9.0]
+    branches: [main, dev/multiuser-integration, dev/cluster-profile, dev/core-lifecycle, dev/v0.7.0, dev/v0.8.0, dev/v0.9.0, dev/v1.0.0]
     paths:
       - 'VERSION'
+      - 'release_readiness.py'
+      - 'upgrade_workflow.py'
+      - 'fleet_deploy_plan.py'
       - 'managed_fleet.py'
       - 'cluster_transition.py'
       - 'tests/panel_contract_lab.py'

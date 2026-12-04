@@ -115,16 +115,19 @@ def migrate_timer():
         return True
 
 def run():
-    # Each subsystem retains its own explicit confirmation and locks. This
-    # dispatches one verified stage; cancellation never triggers another.
-    s=inspect()
-    action=s['action']
-    if action=='ready':
-        print('[通过] 版本与固定业务服务路径已一致。')
-        return True
-    result={'timer':migrate_timer,'master':fleet.upgrade,'local':services.migrate,
-            'switch':lambda:update.switch(target=TARGET)}[action]()
-    if result is False:
-        return False
-    status()
-    return True
+    # One entry drives all necessary stages. Each subsystem retains explicit
+    # confirmation, fresh readback and independent locks. No repeat writes.
+    seen=set()
+    for _ in range(4):
+        s=inspect()
+        action=s['action']
+        if action=='ready':
+            print('[通过] 版本与固定业务服务路径已一致。')
+            return True
+        require(action not in seen,'升级阶段没有推进；禁止自动重试。')
+        seen.add(action)
+        result={'timer':migrate_timer,'master':fleet.upgrade,'local':services.migrate,
+                'switch':lambda:update.switch(target=TARGET)}[action]()
+        if result is not True:
+            return False
+    raise monitor.OpsError('升级阶段未完成；保留状态，不自动重试。')

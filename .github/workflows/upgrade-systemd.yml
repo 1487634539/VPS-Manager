@@ -1,0 +1,24 @@
+name: Isolated adjacent release upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/v1.0.0, main]
+    paths:
+      - 'VERSION'
+      - 'install.sh'
+      - 'ops_*.py'
+      - 'upgrade_workflow.py'
+      - 'release_readiness.py'
+      - 'tests/upgrade_systemd_contract.sh'
+      - '.github/workflows/upgrade-systemd.yml'
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash tests/upgrade_systemd_contract.sh
