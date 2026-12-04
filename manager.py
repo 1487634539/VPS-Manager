@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.9.0 — development preview."""
+"""VPS-Manager v1.0.0 — integration candidate."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
@@ -33,11 +33,13 @@ import ops_update as update
 import ops_restore as restore
 import ops_services as ops_services
 import ops_panel_maintenance as panel_maintenance
+import release_readiness as readiness
+import upgrade_workflow as upgrade_workflow
 from ops_monitor import OpsError
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.9.0'
+VERSION = '1.0.0'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
@@ -232,11 +234,11 @@ def subscription_center_audit():
     if not center.audit():
         raise CenterError('订阅中心只读诊断存在未通过的检查项。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'ops-audit':ops.audit,'ops-backup':ops.backup_now,'ops-verify':ops.verify,'ops-restore-stage':ops.stage_restore,'ops-schedule':ops.schedule,'ops-disable':ops.disable,'ops-history':ops.history,'ops-restore-local':restore.restore,'ops-update-stage':update.stage,'ops-update-switch':update.switch,'ops-migrate-services':ops_services.migrate,'ops-update-rollback':update.rollback,'ops-panel-check':update.panel_check,'ops-panel-stage':update.panel_stage,'ops-panel-repair':panel_maintenance.replace,'ops-panel-rollback':panel_maintenance.rollback,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'cluster-join':transition.join,'cluster-join-status':transition.status,'fleet-audit':fleet.audit,'fleet-upgrade':fleet.upgrade,'fleet-recover':fleet.recover,'fleet-endpoint':lambda:fleet.change_worker('endpoint'),'fleet-endpoint-prepare':fleet.endpoint_prepare,'fleet-endpoint-commit':fleet.endpoint_commit,'fleet-endpoint-cancel':lambda:fleet.endpoint_commit(cancel=True),'fleet-scope':lambda:fleet.change_worker('scope'),'fleet-drain':lambda:fleet.change_worker('drain'),'fleet-migrate-access':fleet.migrate_access,'fleet-menu':lambda:manager_menu.show_fleet(run),'cluster-join-recover':transition.recover,'cluster-worker-activate':transition.activate_worker,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'ops-audit':ops.audit,'ops-backup':ops.backup_now,'ops-verify':ops.verify,'ops-restore-stage':ops.stage_restore,'ops-schedule':ops.schedule,'ops-disable':ops.disable,'ops-history':ops.history,'ops-restore-local':restore.restore,'ops-update-stage':update.stage,'ops-update-switch':update.switch,'upgrade-next':upgrade_workflow.run,'upgrade-status':upgrade_workflow.status,'ops-migrate-timer':upgrade_workflow.migrate_timer,'release-check':readiness.check,'release-recovery-check':readiness.recovery_check,'ops-migrate-services':ops_services.migrate,'ops-update-rollback':update.rollback,'ops-panel-check':update.panel_check,'ops-panel-stage':update.panel_stage,'ops-panel-repair':panel_maintenance.replace,'ops-panel-rollback':panel_maintenance.rollback,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'cluster-join':transition.join,'cluster-join-status':transition.status,'fleet-audit':fleet.audit,'fleet-upgrade':fleet.upgrade,'fleet-recover':fleet.recover,'fleet-endpoint':lambda:fleet.change_worker('endpoint'),'fleet-endpoint-prepare':fleet.endpoint_prepare,'fleet-endpoint-commit':fleet.endpoint_commit,'fleet-endpoint-cancel':lambda:fleet.endpoint_commit(cancel=True),'fleet-scope':lambda:fleet.change_worker('scope'),'fleet-drain':lambda:fleet.change_worker('drain'),'fleet-migrate-access':fleet.migrate_access,'fleet-menu':lambda:manager_menu.show_fleet(run),'cluster-join-recover':transition.recover,'cluster-worker-activate':transition.activate_worker,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
 def run(action):
     try:
         result=ACTIONS[action]()
-        if action in ('ops-audit','ops-panel-check') and result is False: return 1
+        if action in ('ops-audit','ops-panel-check','release-check','release-recovery-check','upgrade-next','upgrade-status','ops-migrate-timer','fleet-audit') and result is False: return 1
     except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,DeployError,InventoryError,NodeError,CatalogError,UserError,RegistryError,ManagedError,ClusterError,CenterError,OpsError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
         # Failure is controlled; other exceptions may contain secrets or paths.
         e=sys.exc_info()[1]; print('[失败] '+(str(e) if isinstance(e,(Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,DeployError,InventoryError,NodeError,CatalogError,UserError,RegistryError,ManagedError,ClusterError,CenterError,OpsError)) else '操作中止或本地配置异常，请检查输入和权限。'),file=sys.stderr); return 1
@@ -244,7 +246,7 @@ def run(action):
 
 def main():
     os.umask(0o077)
-    parser=argparse.ArgumentParser(description='VPS-Manager 集中管理与部署（开发预览）')
+    parser=argparse.ArgumentParser(description='VPS-Manager 集中管理与部署（集成验收候选，非生产正式版）')
     parser.add_argument('action',nargs='?',choices=[*ACTIONS,'version','menu'],default='menu'); a=parser.parse_args().action
     if a=='version': print(VERSION); return 0
     if a!='menu': return run(a)

@@ -27,8 +27,8 @@ import subscription as sub
 import subscription_center as center
 import worker_entry as worker
 
-STATE=ops.ROOT/'fixed-service-migration.json'
-OLD=('0.7.0','0.8.0')
+STATE=ops.ROOT/'fixed-service-migration-1.0.0.json'
+OLD=('0.7.0','0.8.0','0.9.0')
 require=monitor.require
 
 def active(unit):
@@ -80,8 +80,9 @@ def path_version(path,filename):
     return p.parent.name
 
 def plan():
-    require(update.current_release().name=='0.8.0' and ops.SCRIPT.parent.name=='0.9.0','仅支持从已安装 0.8.0 暂存升级至 0.9.0。')
-    update.read_release(update.RELEASES/'0.9.0')
+    require(update.current_release().name=='0.9.0' and ops.SCRIPT.parent.name=='1.0.0','仅支持从已安装 0.9.0 暂存升级至 1.0.0。')
+    update.read_release(update.RELEASES/'1.0.0')
+    update.migration_guard(exclude=STATE)
     require(not transition.present(),'受管集群主机请使用 fleet-upgrade，不能用单机/从机迁移。')
     items=[];versions=set();checks=set();units={};next_units={}
     def add(kind,state_path,old,new,original,replacement,trigger,on,extra=()):
@@ -234,7 +235,7 @@ def migrate():
     with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         require(not os.path.lexists(STATE),'已有固定服务迁移记录；禁止覆盖。')
         review=plan()
-        print('迁移 '+review['old_version']+' 固定服务至 0.9.0。短暂停止管理入口/订阅/证书任务，不重启 x-ui，不改防火墙。')
+        print('迁移 '+review['old_version']+' 固定服务至 1.0.0。短暂停止管理入口/订阅/证书任务，不重启 x-ui，不改防火墙。')
         if input('确认备份并迁移？[YES]：').strip()!='YES': return False
         require(plan()==review,'确认期间状态变化。')
         execute(review)

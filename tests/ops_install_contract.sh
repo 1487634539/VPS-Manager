@@ -8,23 +8,23 @@ mkdir -p /tmp/old /tmp/new
 cp -a /fixture/old/. /tmp/old/
 cp -a /fixture/new/. /tmp/new/
 bash /tmp/old/install.sh
-[[ $(vps-manager version) == 0.8.0 ]]
+[[ $(vps-manager version) == 0.9.0 ]]
 bash /tmp/new/install.sh
-[[ $(vps-manager version) == 0.8.0 ]]
-[[ $(readlink /opt/vps-manager/current) == /opt/vps-manager/releases/0.8.0 ]]
-[[ -f /opt/vps-manager/releases/0.9.0/release-manifest.json ]]
+[[ $(vps-manager version) == 0.9.0 ]]
+[[ $(readlink /opt/vps-manager/current) == /opt/vps-manager/releases/0.9.0 ]]
+[[ -f /opt/vps-manager/releases/1.0.0/release-manifest.json ]]
 # Explicit activation performs real imports, state journal, and link switch.
-printf '0.9.0\nYES\n' | python3 /opt/vps-manager/releases/0.9.0/manager.py ops-update-switch
-[[ $(vps-manager version) == 0.9.0 ]]
+printf '1.0.0\nYES\n' | python3 /opt/vps-manager/releases/1.0.0/manager.py ops-update-switch
+[[ $(vps-manager version) == 1.0.0 ]]
 printf 'YES\n' | vps-manager ops-update-rollback
-[[ $(vps-manager version) == 0.8.0 ]]
-printf '0.9.0\nYES\n' | python3 /opt/vps-manager/releases/0.9.0/manager.py ops-update-switch
 [[ $(vps-manager version) == 0.9.0 ]]
+printf '1.0.0\nYES\n' | python3 /opt/vps-manager/releases/1.0.0/manager.py ops-update-switch
+[[ $(vps-manager version) == 1.0.0 ]]
 echo 'fixture' >/etc/vps-manager/changed-after-update
 if printf 'YES\n' | vps-manager ops-update-rollback; then
     echo 'rollback accepted changed configuration'; exit 1
 fi
-[[ $(vps-manager version) == 0.9.0 ]]
+[[ $(vps-manager version) == 1.0.0 ]]
 # An unchanged reinstallation is idempotent, but a different file in the
 # same version must not overwrite the release.
 bash /tmp/new/install.sh
@@ -32,11 +32,11 @@ echo '# fixture changed' >>/tmp/new/manager.py
 if bash /tmp/new/install.sh; then
     echo 'same-version overwrite accepted'; exit 1
 fi
-[[ $(vps-manager version) == 0.9.0 ]]
+[[ $(vps-manager version) == 1.0.0 ]]
 # Real Debian systemd unit parser (not a running systemd PID 1).
 python3 -B - <<'PY'
 import sys,pathlib
-sys.path.insert(0,'/opt/vps-manager/releases/0.9.0')
+sys.path.insert(0,'/opt/vps-manager/releases/1.0.0')
 import ops_manager as o
 for name,text in o.units(o.SCRIPT).items():
     p=pathlib.Path('/etc/systemd/system')/name
@@ -49,7 +49,7 @@ echo 'LIVE OPS INSTALL Debian CLI activation, rollback, drift refusal, idempoten
 python3 -B - <<'PY'
 import contextlib, pathlib, sqlite3, sys, time
 from unittest.mock import patch
-sys.path.insert(0,'/opt/vps-manager/releases/0.9.0')
+sys.path.insert(0,'/opt/vps-manager/releases/1.0.0')
 import ops_manager as o
 import ops_backup as b
 import ops_monitor as m

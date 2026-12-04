@@ -1,5 +1,7 @@
 """User-facing categories; advanced commands remain callable directly."""
 GROUPS=(
+ ('快速入口（部署、日常及升级）',(
+  ('开始或继续集中部署','deploy-start'),('一键交付检查','release-check'),('集群生命周期管理','fleet-menu'),('日常集中用户管理','cluster-users'),('本机日常用户管理','users'),('统一在线订阅','subscription-center'),('巡检与备份','ops-audit'),('升级检查及下一步','upgrade-next'))),
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
   ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
@@ -35,9 +37,9 @@ GROUPS=(
   ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
   ('移除运行规则','firewall-rollback'))),
  ('备份管理',(
-  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
+  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('集群备份恢复预检','release-recovery-check'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
  ('工具设置及高级诊断',(
-  ('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('独立测试面板同版本维修','ops-panel-repair'),('同版本面板程序包回滚','ops-panel-rollback'),('角色与 API 模式','setup'),('部署预检','preflight'),
+  ('升级状态（只读）','upgrade-status'),('升级检查及下一步','upgrade-next'),('迁移运维定时器','ops-migrate-timer'),('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('独立测试面板同版本维修','ops-panel-repair'),('同版本面板程序包回滚','ops-panel-rollback'),('角色与 API 模式','setup'),('部署预检','preflight'),
   ('系统初始化','system-init'),('API 只读检查','api-check'),
   ('3X-UI 安装','panel-install'),('3X-UI 状态','panel-status'),
   ('独立创建部署计划','deploy-plan')))

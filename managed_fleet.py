@@ -948,6 +948,11 @@ UPGRADE=pathlib.Path('/etc/vps-manager/fleet-service-upgrade.json')
 
 
 def upgrade_record():
+    if reload.SCRIPT.parent.name=='1.0.0':
+        for path in (UPGRADE,UPGRADE.with_name('fleet-service-upgrade-0.9.0.json')):
+            if os.path.lexists(path):
+                require(boot.private_json(path).get('phase')=='verified','旧服务迁移尚未确认。')
+        return UPGRADE.with_name('fleet-service-upgrade-1.0.0.json')
     if reload.SCRIPT.parent.name=='0.9.0':
         if os.path.lexists(UPGRADE):
             require(boot.private_json(UPGRADE).get('phase')=='verified','旧服务迁移尚未确认。')
@@ -967,7 +972,7 @@ def upgrade_plan():
     old_script=pathlib.Path(old['script'])
     current=reload.SCRIPT
     require((str(old_script),str(current)) in {(f'/opt/vps-manager/releases/{a}/cert_reload.py',f'/opt/vps-manager/releases/{b}/cert_reload.py')
-            for a,b in (('0.7.0','0.8.0'),('0.8.0','0.9.0'))},'仅允许已审查的相邻固定路径迁移。')
+            for a,b in (('0.7.0','0.8.0'),('0.8.0','0.9.0'),('0.9.0','1.0.0'))},'仅允许已审查的相邻固定路径迁移。')
     require(old.get('phase')=='armed' and old.get('pending') is None and old.get('plan')==s['binding']
             and old.get('loaded')==reload.snapshots(s['binding']['domains']),'旧重载基线未确认。')
     reload.verify(s['binding'])
@@ -1006,6 +1011,11 @@ def upgrade_plan():
 def upgrade():
     cert.root_required()
     record_path=upgrade_record()
+    if reload.SCRIPT.parent.name=='1.0.0':
+        import ops_update as update
+        require(update.current_release().name=='0.9.0','仅支持相邻版本升级。')
+        update.read_release(update.RELEASES/'1.0.0')
+        update.migration_guard(exclude=record_path)
     require(not os.path.lexists(record_path),'已有服务升级记录；禁止覆盖或自动重试。')
     review=upgrade_plan()
     print('只迁移本工具相邻版本的主机证书检查、独立订阅和可选反代固定单元；不改 x-ui、DNS 或代理用户。')

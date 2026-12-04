@@ -26,7 +26,7 @@ jobs:
       - name: Prepare immutable previous and current source
         run: |
           mkdir -p "$RUNNER_TEMP/ops-fixture/old" "$RUNNER_TEMP/ops-fixture/new"
-          git archive c8228cb21d1718e5ecb562e94b358a20954b8adc | tar -x -C "$RUNNER_TEMP/ops-fixture/old"
+          git archive 3efd5cacf89c692b643fa43da197d655d209d881 | tar -x -C "$RUNNER_TEMP/ops-fixture/old"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/ops-fixture/new"
       - name: Test installation in disposable Debian container
         run: |

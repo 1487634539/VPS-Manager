@@ -205,19 +205,23 @@ def cli_probe(release):
     require(p.returncode==0 and p.stdout.strip()==release.name,'已审核 CLI 导入或版本探测失败。')
 
 
-def migration_guard():
-    for path in (ops.ROOT/'fixed-service-migration.json',pathlib.Path('/etc/vps-manager/fleet-service-upgrade-0.9.0.json')):
-        if os.path.lexists(path):
+def migration_guard(*,exclude=None):
+    paths=(ops.ROOT/'fixed-service-migration.json',ops.ROOT/'fixed-service-migration-1.0.0.json',
+           ops.ROOT/'timer-migration-1.0.0.json',pathlib.Path('/etc/vps-manager/fleet-service-upgrade.json'),
+           pathlib.Path('/etc/vps-manager/fleet-service-upgrade-0.9.0.json'),
+           pathlib.Path('/etc/vps-manager/fleet-service-upgrade-1.0.0.json'))
+    for path in paths:
+        if path!=exclude and os.path.lexists(path):
             require(boot.private_json(path).get('phase')=='verified','固定服务迁移未确认，禁止切换版本。')
 
 
-def switch():
+def switch(*,target=None):
     with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         migration_guard()
         old=current_release()
         require(not os.path.lexists(STATE) or boot.private_json(STATE).get('phase') in ('verified','rolled-back'),
                 '上次更新尚未确认，禁止覆盖。')
-        v=input('待激活的已暂存版本：').strip()
+        v=input('待激活的已暂存版本：').strip() if target is None else target
         require(re.fullmatch(VERSION,v) and version_key(v)>version_key(old.name),'仅允许显式提升版本。')
         new=RELEASES/v;m=read_release(new)
         require(pinned_versions()<={v},'存在旧固定路径服务；先使用新版对应迁移命令完成核验，不自动替换服务。')
