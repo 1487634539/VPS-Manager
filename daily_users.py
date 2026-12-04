@@ -171,7 +171,8 @@ def stable(snap,exclude=None):
         settings['clients']=[{k:v for k,v in c.items() if k!='updated_at'}
                              for c in settings['clients'] if c['email']!=exclude]
         clean['settings']=settings
-        rows[str(i)]={'hash':boot.config_hash(clean),'enable':r['enable']}
+        rows[str(i)]={'hash':boot.config_hash(clean),'enable':r['enable'],
+                      'tag':r.get('tag'),'preserveClientTraffic':r.get('preserveClientTraffic')}
     # Ignore usage and last-seen counters; preserve configuration and exact associations.
     clients={n:{k:v for k,v in r.items() if k not in ('traffic','usedTraffic','lastOnline','lastSubFetch','updatedAt','online')}
              for n,r in users.items() if n!=exclude}

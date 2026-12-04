@@ -133,7 +133,7 @@ def config_hash(row):
     # 启用状态单独核对；运行计数不参与。保留配置与凭据的摘要，不重复存储秘密。
     fields=('id','remark','protocol','port','listen','excludeFromSub','shareAddr',
             'shareAddrStrategy','subSortIndex','total','expiryTime','trafficReset',
-            'trafficResetDay','disableFlow','settings','streamSettings','sniffing','preserveClientTraffic','tag')
+            'trafficResetDay','disableFlow','settings','streamSettings','sniffing')
     data={k:row.get(k) for k in fields}
     for k in ('settings','streamSettings','sniffing'):
         v=data[k]

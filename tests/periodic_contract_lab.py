@@ -55,6 +55,22 @@ def run(master,worker,server,boundary,cycle,day):
         lab.trojan(worker,remote,pw,server,allowed=True)
         lab.await_usage(master,email,2*len(lab.PAYLOAD))
         before=lab.synchronized(master,worker)
+    # Verify a quota-disabled account is actually restored by the native cycle.
+    email='cycledepleted'
+    body=lab.boot.payload(email,target,['trojan'],1,0,cycle,day if cycle=='monthly' else 1)
+    body['client']['totalGB']=640*1024
+    before=mutate(before,email,'add',body['client'])
+    pw=body['client']['password']
+    lab.trojan(master,local,pw,server,allowed=True)
+    lab.await_usage(master,email,len(lab.PAYLOAD))
+    lab.trojan(worker,remote,pw,server,allowed=True)
+    lab.await_usage(master,email,2*len(lab.PAYLOAD))
+    lab.trojan(worker,remote,pw,server,allowed=True)
+    lab.await_usage(master,email,3*len(lab.PAYLOAD))
+    lab.await_denied(master,local,pw,server)
+    lab.await_denied(worker,remote,pw,server)
+    before=lab.synchronized(master,worker)
+    lab.check(before['au'][email]['client']['enable'] is False,'quota gate did not disable record')
     before=mutate(before,'cyclemanual','disable',{'enable':False})
     control={n:lab.usage(master,n) for n in ('cyclemanual','cyclenever')}
     lab.check(all(n>=2*len(lab.PAYLOAD) for n in control.values()),'control traffic not ready')
@@ -64,7 +80,7 @@ def run(master,worker,server,boundary,cycle,day):
     # Verify neither a manual reset nor worker scheduler can explain this result.
     deadline=boundary+90
     while time.time()<deadline:
-        if lab.usage(master,'cycleactive')==0 and lab.usage(worker,'cycleactive')==0:
+        if all(lab.usage(p,n)==0 for p in (master,worker) for n in ('cycleactive','cycledepleted')):
             lab.check(time.time()>=boundary,'unexpected reset before scheduler boundary')
             break
         time.sleep(1)
@@ -75,7 +91,14 @@ def run(master,worker,server,boundary,cycle,day):
         lab.check(lab.usage(master,n)==v,'unrelated or manually disabled account was reset')
     lab.check(after['au']['cyclemanual']['client']['enable'] is False,'manual disable lost')
     lab.check(after['au']['cycleactive']['client']['enable'] is True,'active account disabled')
-    lab.check(lab.cluster.baseline(before)==lab.cluster.baseline(after),'periodic reset changed configuration')
+    lab.check(after['au']['cycledepleted']['client']['enable'] is True,'depleted account not re-enabled')
+    lab.check(lab.cluster.baseline(before,exclude='cycledepleted')==lab.cluster.baseline(after,exclude='cycledepleted'),'periodic reset changed unrelated configuration')
+    for k in ('uuid','password','auth','subId','totalGB','expiryTime','trafficReset','trafficResetDay'):
+        lab.check(before['au']['cycledepleted']['client'].get(k)==after['au']['cycledepleted']['client'].get(k),'depleted user credentials or policy changed')
+    lab.check(lab.users.links(before['au']['cycledepleted'])==lab.users.links(after['au']['cycledepleted']),'depleted user permissions changed')
+    pw=after['au']['cycledepleted']['client']['password']
+    lab.trojan(master,local,pw,server,allowed=True)
+    lab.trojan(worker,remote,pw,server,allowed=True)
     pw=after['au']['cycleactive']['client']['password']
     lab.trojan(master,local,pw,server,allowed=True)
     lab.trojan(worker,remote,pw,server,allowed=True)
@@ -103,12 +126,14 @@ def main():
         source=lab.panel.unpack(archive,unpack)
         # Choose a local daily boundary about 4 minutes ahead without
         # modifying host clock or system timezone.
-        boundary=(int(time.time())//60+5)*60
+        boundary=(int(time.time())//60+6)*60
         minute=(boundary//60)%1440
         offset=-minute if minute<=720 else 1440-minute
         local=datetime.datetime.fromtimestamp(boundary+offset*60,datetime.timezone.utc)
         lab.check(cycle!='weekly' or local.weekday()==6,'weekly reset requires a real Sunday boundary')
-        lab.check(cycle!='monthly' or 1<=local.day<=28,'monthly fixture must use an allowed date')
+        if cycle=='monthly' and local.day>28:
+            print('SKIP PERIODIC monthly: real local date outside project-supported 1..28; rerun on eligible date',flush=True)
+            return
         me=dict(env,TZ=zone(root,'LabMaster',offset))
         we=dict(env,TZ=zone(root,'LabWorker',offset+30))
         with lab.origin() as server,lab.LabPanel(source,root/'master',me,server.server_address[1]) as master,lab.LabPanel(source,root/'worker',we,server.server_address[1]) as worker:

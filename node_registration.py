@@ -302,7 +302,14 @@ def execute(master,worker,name,tags,plan,existing_apis=None):
             boot.save_to(journal,state)
             verify_sync(master,worker,plan,ident,name)
             align_custom(master,worker,plan,ident)
-            checked=cluster.capture(master,[*(existing_apis or []),worker])
+            for attempt in range(60):
+                try:
+                    checked=cluster.capture(master,[*(existing_apis or []),worker])
+                    break
+                except (cluster.ClusterError,nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
+                    if attempt==59:
+                        raise
+                    time.sleep(1)
             if existing_apis:
                 retained={p['worker'][0]:p for p in checked['peers'] if p['node']!=ident}
                 require(set(retained)=={p['worker'][0] for p in old_peers},'原节点集合变化。')

@@ -64,6 +64,13 @@ def node_view(master,worker_guid,*,lab=False,paused=False):
     return inv.integer(n.get('id'),1),sorted(tags),address
 
 
+def verify_endpoint(row,api,*,lab=False):
+    require(row.get('outboundTag') in (None,''),'不支持经出站桥接的节点。')
+    require(row.get('port')==api.port and isinstance(row.get('basePath'),str)
+            and row['basePath'].rstrip('/')==api.path.rstrip('/'),'节点端口或私有路径与直接连接不符。')
+    require(lab or row.get('address')==api.host,'节点域名与直接连接不符。')
+
+
 def embedded(row):
     return {c['email']:c for c in boot.obj(row['settings'])['clients']}
 
@@ -168,6 +175,7 @@ def capture(master,worker,*,lab=False,paused=False):
                     hashlib.sha256(inv.identifier(r['guid']).encode()).hexdigest()==b[0]]
         require(len(candidates)==1,'从面板与主面板拓扑不一致。')
         ident=inv.integer(candidates[0].get('id'),1)
+        verify_endpoint(candidates[0],api,lab=lab)
         is_paused=paused is True or (type(paused) is int and paused==ident)
         require(paused is not True or len(apis)==1,'多节点暂停必须指定节点 ID。')
         ident,tags,address=node_view(master,b[0],lab=lab,paused=is_paused)
@@ -192,7 +200,11 @@ def capture(master,worker,*,lab=False,paused=False):
                 if value:
                     require(value not in owner or owner[value]==email,'跨面板认证或订阅标识冲突。')
                     owner[value]=email
-    require({inv.integer(r.get('id'),1) for r in inv.rows(master.get('nodes/list'))}==expected_ids,'读取期间节点集合变化。')
+    final=inv.rows(master.get('nodes/list'))
+    require({inv.integer(r.get('id'),1) for r in final}==expected_ids,'读取期间节点集合变化。')
+    endpoint_fields=('id','guid','name','scheme','address','port','basePath','outboundTag','inboundSyncMode','enable','tlsVerifyMode','allowPrivateAddress')
+    require({r['id']:{k:r.get(k) for k in endpoint_fields} for r in initial}==
+            {r['id']:{k:r.get(k) for k in endpoint_fields} for r in final},'读取期间节点连接配置变化。')
     for p in result:
         is_paused=paused is True or (type(paused) is int and paused==p['node'])
         require(node_view(master,p['worker'][0],lab=lab,paused=is_paused)==
@@ -607,7 +619,7 @@ def removal_plan(master,workers,ident,*,lab=False):
         b=reg.snap(api)
         require(b[0]!=a[0] and b[0] not in snapshots,'面板身份重复。')
         node,tags,address=node_view(master,b[0],lab=lab,paused=not target['enable'] and hashlib.sha256(inv.identifier(target['guid']).encode()).hexdigest()==b[0])
-        require(lab or address==api.host,'节点域名不匹配。')
+        verify_endpoint(next(r for r in rows if r['id']==node),api,lab=lab)
         if node==ident:
             require(not b[1] and not b[2],'目标从面板仍有入站或用户；拒绝自动移除。')
         snapshots[b[0]]=(node,b)
@@ -616,25 +628,32 @@ def removal_plan(master,workers,ident,*,lab=False):
     return a,snapshots,sorted(r['id'] for r in rows),target['enable']
 
 
+def remove_empty_mutation(master,workers,ident,before,*,lab=False):
+    require(removal_digest(removal_plan(master,workers,ident,lab=lab))==removal_digest(before),'空节点配置发生变化。')
+    a,snaps,ids,enabled=before
+
+    if enabled:
+        daily.decode(daily.response(master,'POST','nodes/setEnable/'+str(ident),{'enable':False}))
+        require(removal_digest(removal_plan(master,workers,ident,lab=lab))==removal_digest((a,snaps,ids,False)),
+                '暂停后配置或节点发生变化；停止删除。')
+    daily.decode(daily.response(master,'POST','nodes/del/'+str(ident)))
+    require(sorted(r['id'] for r in inv.rows(master.get('nodes/list')))==[i for i in ids if i!=ident],'删除节点回读不一致。')
+    require(daily.stable(reg.snap(master,remote=True))==daily.stable(a),'删除影响主面板入站或用户。')
+    for api in workers:
+        b=reg.snap(api)
+        require(b[0] in snaps and daily.stable(b)==daily.stable(snaps[b[0]][1]),'删除影响从面板配置。')
+
+
+def removal_digest(plan):
+    a,snaps,ids,enabled=plan
+    return boot.digest({'master':daily.stable(a),'peers':{g:[n,daily.stable(b)] for g,(n,b) in snaps.items()},'ids':ids,'enabled':enabled})
+
+
 def remove_empty(master,workers,ident,*,lab=False):
     before=removal_plan(master,workers,ident,lab=lab)
     a,snaps,ids,enabled=before
-    def digest(plan):
-        a,snaps,ids,enabled=plan
-        return boot.digest({'master':daily.stable(a),'peers':{g:[n,daily.stable(b)] for g,(n,b) in snaps.items()},'ids':ids,'enabled':enabled})
-    def write_verify():
-        if enabled:
-            daily.decode(daily.response(master,'POST','nodes/setEnable/'+str(ident),{'enable':False}))
-            require(digest(removal_plan(master,workers,ident,lab=lab))==digest((a,snaps,ids,False)),
-                    '暂停后配置或节点发生变化；停止删除。')
-        daily.decode(daily.response(master,'POST','nodes/del/'+str(ident)))
-        require(sorted(r['id'] for r in inv.rows(master.get('nodes/list')))==[i for i in ids if i!=ident],'删除节点回读不一致。')
-        require(daily.stable(reg.snap(master,remote=True))==daily.stable(a),'删除影响主面板入站或用户。')
-        for api in workers:
-            b=reg.snap(api)
-            require(b[0] in snaps and daily.stable(b)==daily.stable(snaps[b[0]][1]),'删除影响从面板配置。')
     if lab:
-        write_verify()
+        remove_empty_mutation(master,workers,ident,before,lab=True)
         return
     reg.guard()
     with drafts.lock():
@@ -656,16 +675,107 @@ def remove_empty(master,workers,ident,*,lab=False):
         for b in [a]+[b for _,b in snaps.values()]:
             daily.assert_available(daily.ROOT/b[0]/'last-operation.json')
         backups=[daily.backup_file(daily.UserAPI(api).backup(),folder) for api in [master,*workers]]
-        require(digest(removal_plan(master,workers,ident))==digest(before),'备份期间拓扑变化。')
+        require(removal_digest(removal_plan(master,workers,ident))==removal_digest(before),'备份期间拓扑变化。')
         state={'phase':'pending','operation':'remove-empty-node','node_id':ident,
-               'plan_hash':digest(before),'backups':[str(x) for x in backups]}
+               'plan_hash':removal_digest(before),'backups':[str(x) for x in backups]}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
-        write_verify()
+        remove_empty_mutation(master,workers,ident,before)
         if os.path.lexists(sync) and boot.private_json(sync).get('phase')=='paused':
             boot.save_to(sync,{'phase':'verified','operation':'removed-empty-node','node_id':ident})
         state['phase']='verified'
         boot.save_to(journal,state)
     print('[通过] 已移除空节点登记；未删除任何实际入站或账号。')
+
+
+def decommission_plan(before,ident):
+    target=next((p for p in peers(before) if p['node']==ident),None)
+    require(target is not None,'目标节点未核验。')
+    require(bool(target['mapping']) and set(target['mapping'])==set(target['worker'][1])
+            and not target['worker'][2],'退役只允许所有实际入站均已受管且从面板无用户。')
+    for wi,mi in target['mapping'].items():
+        for row in (target['worker'][1][wi],before['master'][1][mi]):
+            require(not embedded(row) and row.get('excludeFromSub') is True
+                    and row.get('enable') is False,'退役前须已停用、未发布且没有用户的入站。')
+            require(inv.integer(row.get('up'))==0 and inv.integer(row.get('down'))==0,
+                    '存在历史流量；本工具不自动删除。')
+    return target
+
+
+def decommission_mutation(master,workers,before,ident,*,lab=False,attempts=60):
+    target=decommission_plan(before,ident)
+    api=next(w for w in workers if reg.snap(w)[0]==target['worker'][0])
+    a=before['master']
+    expected_a=(a[0],dict(a[1]),a[2])
+    expected_workers={p['worker'][0]:(p['worker'][0],dict(p['worker'][1]),p['worker'][2]) for p in peers(before)}
+    ids={p['node'] for p in peers(before)}
+    def verify():
+        for i in range(attempts):
+            try:
+                actual=reg.snap(master,remote=True)
+                matches=daily.stable(actual)==daily.stable(expected_a)
+                for w in workers:
+                    b=reg.snap(w)
+                    matches=matches and b[0] in expected_workers and daily.stable(b)==daily.stable(expected_workers[b[0]])
+                matches=matches and {r['id'] for r in inv.rows(master.get('nodes/list'))}==ids
+                if matches:
+                    return
+            except (nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+                pass
+            if i+1<attempts:
+                time.sleep(1)
+        raise ClusterError('退役回读不一致；可能部分删除，禁止自动重试。')
+    for wi,mi in sorted(target['mapping'].items()):
+        verify()
+        node_view(master,target['worker'][0],lab=lab)
+        # Master deletion can commit even if the real remote delete failed.
+        # Check both physical rows before attempting the next mutation.
+        daily.decode(daily.response(master,'POST','inbounds/del/'+str(mi)))
+        del expected_a[1][mi]
+        del expected_workers[target['worker'][0]][1][wi]
+        verify()
+        for i in range(attempts):
+            try:
+                node_view(master,target['worker'][0],lab=lab)
+                break
+            except (ClusterError,nodes.NodeError,inv.InventoryError):
+                if i+1==attempts:
+                    raise
+                time.sleep(1)
+    empty=removal_plan(master,workers,ident,lab=lab)
+    remove_empty_mutation(master,workers,ident,empty,lab=lab)
+
+
+def decommission(master,workers,before,ident,*,lab=False):
+    workers=worker_apis(workers)
+    decommission_plan(before,ident)
+    if lab:
+        return decommission_mutation(master,workers,before,ident,lab=True)
+    def write():
+        decommission_mutation(master,workers,before,ident)
+    def verify(state):
+        if state is not None:
+            require(baseline(capture(master,workers))==baseline(before),'确认后配置变化。')
+            state['master_backup']=str(daily.backup_file(daily.UserAPI(master).backup(),ROOT/before['master'][0]))
+            require(baseline(capture(master,workers))==baseline(before),'备份期间配置变化。')
+            decommission_plan(capture(master,workers),ident)
+    lifecycle_journal(before,workers,'decommission',ident,write,verify)
+
+
+def node_decommission():
+    pair=select_cluster()
+    if pair is None:
+        return
+    master,workers=pair
+    before=capture(master,workers)
+    for p in peers(before):
+        print(str(p['node'])+' | '+p['node_address'])
+    ident=boot.bounded_int(input('退役节点 ID：').strip(),1,2147483647)
+    target=decommission_plan(before,ident)
+    print('【不可逆测试退役】删除主从两端以下入站：'+','.join(map(str,target['mapping'].values())))
+    print('上游还会清理对应路由、Host、订阅负载均衡引用；不保留远端代理服务。')
+    print('仅已停用、未发布、无账号、无历史流量的完整受管空闲测试节点可退役。')
+    if input('确认备份全部面板并删除？[输入 DECOMMISSION]：').strip()=='DECOMMISSION':
+        decommission(master,workers,before,ident)
 
 
 def scope_expansion_plan(before,ident,new_tags):

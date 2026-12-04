@@ -60,6 +60,20 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaises(c.ClusterError):
             c.scope_expansion_plan(before,2,['one','two'])
 
+    def test_decommission_guard(self):
+        row={'settings':{'clients':[]},'excludeFromSub':True,'enable':False,'up':0,'down':0}
+        data={'master':('m',{5:dict(row)},{}),
+              'peers':[{'node':2,'mapping':{1:5},'worker':('w',{1:dict(row)},{})}]}
+        self.assertEqual(c.decommission_plan(data,2)['node'],2)
+        for key,val in (('enable',True),('excludeFromSub',False),('up',1)):
+            data['master'][1][5][key]=val
+            with self.assertRaises(c.ClusterError):
+                c.decommission_plan(data,2)
+            data['master'][1][5][key]=row[key]
+        data['peers'][0]['worker'][2]['x']={}
+        with self.assertRaises(c.ClusterError):
+            c.decommission_plan(data,2)
+
     def test_policy(self):
         self.assertTrue(c.policy_match({'enable':True},{'enable':True}))
         self.assertFalse(c.policy_match({'enable':True},{'enable':False}))

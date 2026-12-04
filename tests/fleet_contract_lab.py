@@ -32,7 +32,7 @@ def capture(master,workers,**kw):
             time.sleep(1)
 
 
-def exercise(master,first,second,server):
+def exercise(master,first,second,server,spare):
     local,_=lab.inbound(master,'Fleet-Master')
     one,t1=lab.inbound(first,'Fleet-One')
     extra,t_extra=lab.inbound(first,'Fleet-Extra')
@@ -90,6 +90,16 @@ def exercise(master,first,second,server):
     print('LIVE FLEET exact scope expansion preserves existing configuration passed',flush=True)
     master.request('nodes/del/'+str(n2),denied=True)
     print('LIVE FLEET attached removal refusal passed',flush=True)
+    _,tag=lab.inbound(spare,'Fleet-Spare')
+    n3,_=add_worker(master,spare,tag,'fleet-spare',existing=expanded)
+    all_workers=[*workers,spare]
+    all_apis=[p.api for p in all_workers]
+    full=capture(master,all_workers)
+    lab.cluster.decommission(master.api,all_apis,full,n3,lab=True)
+    after=capture(master,workers)
+    lab.check(lab.cluster.baseline(after)==lab.cluster.baseline(expanded),'retiring spare changed other nodes')
+    lab.check(not spare.api.get('inbounds/options'),'retired actual inbound remains')
+    print('LIVE FLEET empty idle worker decommission removes real inbound and node only: passed',flush=True)
 
 
 def main():
@@ -106,8 +116,8 @@ def main():
         unpack=root/'unpack'
         unpack.mkdir()
         source=lab.panel.unpack(archive,unpack)
-        with lab.origin() as server,lab.LabPanel(source,root/'master',env,server.server_address[1]) as master,lab.LabPanel(source,root/'first',env,server.server_address[1]) as first,lab.LabPanel(source,root/'second',env,server.server_address[1]) as second:
-            exercise(master,first,second,server)
+        with lab.origin() as server,lab.LabPanel(source,root/'master',env,server.server_address[1]) as master,lab.LabPanel(source,root/'first',env,server.server_address[1]) as first,lab.LabPanel(source,root/'second',env,server.server_address[1]) as second,lab.LabPanel(source,root/'spare',env,server.server_address[1]) as spare:
+            exercise(master,first,second,server,spare)
 
 
 if __name__=='__main__':
