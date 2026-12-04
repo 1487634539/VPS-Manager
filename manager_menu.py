@@ -1,0 +1,79 @@
+"""User-facing categories; advanced commands remain callable directly."""
+GROUPS=(
+ ('服务器部署',(
+  ('开始集中部署（自动或半自动）','deploy-start'),
+  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),
+  ('已有服务器接入检查','existing-scan'))),
+ ('服务器管理',(
+  ('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
+  ('主从连接及同步规划（不注册）','node-plan'),('已关联节点状态','node-status'),
+  ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
+ ('代理节点管理',(
+  ('多服务器统一入站目录','inbound-catalog'),
+  ('四协议入站准备（新测试机）','inbound-drafts'),
+  ('初始用户入站启用（新测试机）','inbound-activate'))),
+ ('用户管理',(
+  ('日常用户管理（独立测试面板）','users'),
+  ('跨面板用户关联审计','user-access-audit'),
+  ('首个用户初始化（新测试机）','client-create'))),
+ ('订阅管理',(
+  ('订阅及 DNS 路由模板','subscription-template'),
+  ('本地订阅配置','subscription-setup'),('订阅验证','subscription-verify'),
+  ('公网订阅发布（测试）','public-subscription'),
+  ('公网订阅状态','public-subscription-status'),('停止公网订阅','public-subscription-disable'))),
+ ('域名及证书管理',(
+  ('DNS 新增','dns'),('证书检查','cert-check'),('证书签发','cert-issue'),
+  ('证书续签测试','cert-renew-test'),('启用续签','cert-timer'),
+  ('启用证书自动重载','cert-reload-enable'),('自动重载状态','cert-reload-status'),
+  ('停止自动重载','cert-reload-disable'))),
+ ('安全及系统运维',(
+  ('系统状态','status'),('防火墙试运行','firewall'),
+  ('新 SSH 会话确认','firewall-keep'),('开机持久化','firewall-persist'),
+  ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
+  ('移除运行规则','firewall-rollback'))),
+ ('备份及恢复',(
+  ('本机 SQLite 与配置备份','backup'),)),
+ ('工具设置及高级诊断',(
+  ('角色与 API 模式','setup'),('部署预检','preflight'),
+  ('系统初始化','system-init'),('API 只读检查','api-check'),
+  ('3X-UI 安装','panel-install'),('3X-UI 状态','panel-status'),
+  ('独立创建部署计划','deploy-plan')))
+)
+
+
+def choose(items,ask):
+    value=ask('请选择：').strip()
+    if value=='0':
+        return 0
+    if value not in {str(i) for i in range(1,len(items)+1)}:
+        print('无效选项。')
+        return None
+    return int(value)
+
+
+def show(version,run,ask=None):
+    ask=input if ask is None else ask
+    try:
+        while True:
+            print('\n=== VPS-Manager '+version+' ===')
+            for i,(name,_) in enumerate(GROUPS,1):
+                print(str(i)+'. '+name)
+            print('0. 退出')
+            choice=choose(GROUPS,ask)
+            if choice==0:
+                return 0
+            if choice is None:
+                continue
+            name,items=GROUPS[choice-1]
+            while True:
+                print('\n=== '+name+' ===')
+                for i,(label,_) in enumerate(items,1):
+                    print(str(i)+'. '+label)
+                print('0. 返回主菜单')
+                selected=choose(items,ask)
+                if selected==0:
+                    break
+                if selected is not None:
+                    run(items[selected-1][1])
+    except (KeyboardInterrupt,EOFError):
+        return 0

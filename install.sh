@@ -18,14 +18,14 @@ else
   [[ $# == 0 ]] || { echo '未知参数'; exit 1; }
   src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
-[[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py && -f $src/system_init.py && -f $src/firewall.py && -f $src/certificate.py && -f $src/panel_install.py && -f $src/inbound_drafts.py && -f $src/bootstrap_client.py && -f $src/subscription.py && -f $src/firewall_persist.py && -f $src/cert_reload.py && -f $src/public_entry.py && -f $src/deploy_wizard.py && -f $src/existing_inventory.py && -f $src/node_planning.py && -f $src/inbound_catalog.py ]] || { echo '源文件缺失'; exit 1; }
+[[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py && -f $src/system_init.py && -f $src/firewall.py && -f $src/certificate.py && -f $src/panel_install.py && -f $src/inbound_drafts.py && -f $src/bootstrap_client.py && -f $src/subscription.py && -f $src/firewall_persist.py && -f $src/cert_reload.py && -f $src/public_entry.py && -f $src/deploy_wizard.py && -f $src/existing_inventory.py && -f $src/node_planning.py && -f $src/inbound_catalog.py && -f $src/manager_menu.py && -f $src/daily_users.py ]] || { echo '源文件缺失'; exit 1; }
 version=$(cat "$src/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-python3 -m py_compile "$src/manager.py" "$src/preflight.py" "$src/system_init.py" "$src/firewall.py" "$src/certificate.py" "$src/panel_install.py" "$src/inbound_drafts.py" "$src/bootstrap_client.py" "$src/subscription.py" "$src/firewall_persist.py" "$src/cert_reload.py" "$src/public_entry.py" "$src/deploy_wizard.py" "$src/existing_inventory.py" "$src/node_planning.py" "$src/inbound_catalog.py"
+python3 -m py_compile "$src/manager.py" "$src/preflight.py" "$src/system_init.py" "$src/firewall.py" "$src/certificate.py" "$src/panel_install.py" "$src/inbound_drafts.py" "$src/bootstrap_client.py" "$src/subscription.py" "$src/firewall_persist.py" "$src/cert_reload.py" "$src/public_entry.py" "$src/deploy_wizard.py" "$src/existing_inventory.py" "$src/node_planning.py" "$src/inbound_catalog.py" "$src/manager_menu.py" "$src/daily_users.py"
 install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases
 install -d -m 0700 /etc/vps-manager /var/backups/vps-manager
 release="/opt/vps-manager/releases/$version"
 if [[ -e $release ]]; then
-  cmp -s "$src/manager.py" "$release/manager.py" && cmp -s "$src/preflight.py" "$release/preflight.py" && cmp -s "$src/system_init.py" "$release/system_init.py" && cmp -s "$src/firewall.py" "$release/firewall.py" && cmp -s "$src/certificate.py" "$release/certificate.py" && cmp -s "$src/panel_install.py" "$release/panel_install.py" && cmp -s "$src/inbound_drafts.py" "$release/inbound_drafts.py" && cmp -s "$src/bootstrap_client.py" "$release/bootstrap_client.py" && cmp -s "$src/subscription.py" "$release/subscription.py" && cmp -s "$src/firewall_persist.py" "$release/firewall_persist.py" && cmp -s "$src/cert_reload.py" "$release/cert_reload.py" && cmp -s "$src/public_entry.py" "$release/public_entry.py" && cmp -s "$src/deploy_wizard.py" "$release/deploy_wizard.py" && cmp -s "$src/existing_inventory.py" "$release/existing_inventory.py" && cmp -s "$src/node_planning.py" "$release/node_planning.py" && cmp -s "$src/inbound_catalog.py" "$release/inbound_catalog.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
+  cmp -s "$src/manager.py" "$release/manager.py" && cmp -s "$src/preflight.py" "$release/preflight.py" && cmp -s "$src/system_init.py" "$release/system_init.py" && cmp -s "$src/firewall.py" "$release/firewall.py" && cmp -s "$src/certificate.py" "$release/certificate.py" && cmp -s "$src/panel_install.py" "$release/panel_install.py" && cmp -s "$src/inbound_drafts.py" "$release/inbound_drafts.py" && cmp -s "$src/bootstrap_client.py" "$release/bootstrap_client.py" && cmp -s "$src/subscription.py" "$release/subscription.py" && cmp -s "$src/firewall_persist.py" "$release/firewall_persist.py" && cmp -s "$src/cert_reload.py" "$release/cert_reload.py" && cmp -s "$src/public_entry.py" "$release/public_entry.py" && cmp -s "$src/deploy_wizard.py" "$release/deploy_wizard.py" && cmp -s "$src/existing_inventory.py" "$release/existing_inventory.py" && cmp -s "$src/node_planning.py" "$release/node_planning.py" && cmp -s "$src/inbound_catalog.py" "$release/inbound_catalog.py" && cmp -s "$src/manager_menu.py" "$release/manager_menu.py" && cmp -s "$src/daily_users.py" "$release/daily_users.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
 else
   stage=$(mktemp -d /opt/vps-manager/releases/.stage.XXXXXX)
   chmod 0755 "$stage"
@@ -45,6 +45,8 @@ else
   install -m 0644 "$src/existing_inventory.py" "$stage/existing_inventory.py"
   install -m 0644 "$src/node_planning.py" "$stage/node_planning.py"
   install -m 0644 "$src/inbound_catalog.py" "$stage/inbound_catalog.py"
+  install -m 0644 "$src/manager_menu.py" "$stage/manager_menu.py"
+  install -m 0644 "$src/daily_users.py" "$stage/daily_users.py"
   install -m 0644 "$src/VERSION" "$stage/VERSION"
   mv -T "$stage" "$release"
 fi
