@@ -130,7 +130,7 @@ class UserTests(unittest.TestCase):
             u.detail(api,'tester',('a'*64,{}, {'tester':row,'other':{'subId':'shared'}}))
 
     def test_cancellation(self):
-        with patch.object(u.inv,'input_panel',return_value=None),patch.object(u,'UserAPI') as api:
+        with patch.object(u.server_registry,'select_api',return_value=None),patch.object(u,'UserAPI') as api:
             u.users()
             api.assert_not_called()
 

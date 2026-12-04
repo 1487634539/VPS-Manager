@@ -232,6 +232,10 @@ def audit(panels,identity,now_ms=None):
 
 
 def collect():
+    import server_registry
+    registered=server_registry.collect_registered(capture)
+    if registered is not None:
+        return registered
     raw=input('面板数量（1～8）：').strip()
     require(re.fullmatch(r'[1-8]',raw) is not None,'面板数量无效。')
     panels=[]

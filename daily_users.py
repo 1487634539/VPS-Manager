@@ -18,6 +18,7 @@ import bootstrap_client as boot
 import certificate
 import existing_inventory as inv
 import inbound_drafts as drafts
+import server_registry
 
 ROOT=pathlib.Path('/var/backups/vps-manager/client-operations')
 MAX_DB=128*1024*1024
@@ -134,6 +135,7 @@ def snapshot(api):
     ident=guid(api)
     require(not inv.rows(api.read('nodes/list')),'已有主从节点；本版不支持此类面板写入。')
     inbounds={}
+    memberships={}
     for row in inv.rows(api.read('inbounds/list')):
         i=inv.integer(row.get('id'),1)
         require(i not in inbounds and row.get('nodeId') in (None,0),'重复或远程入站。')
@@ -143,13 +145,15 @@ def snapshot(api):
         require(isinstance(clients,list) and all(isinstance(c,dict) for c in clients),'入站客户端配置异常。')
         names=[inv.identifier(c.get('email')) for c in clients]
         require(len(names)==len(set(names)),'入站客户端标识重复。')
+        for name in names:
+            memberships.setdefault(name,[]).append(i)
         inbounds[i]=row
     require(0<len(inbounds)<=64,'测试面板入站数须为 1～64。')
     users=records(api)
     for name,row in users.items():
         ids=links(row)
         require(set(ids)<=set(inbounds),'发现未知入站引用。')
-        actual=[i for i,r in inbounds.items() if any(c['email']==name for c in boot.obj(r['settings'])['clients'])]
+        actual=memberships.get(name,[])
         require(sorted(actual)==ids,'客户端目录与实际入站关联不一致。')
     for row in inbounds.values():
         require(all(c['email'] in users for c in boot.obj(row['settings'])['clients']),'发现目录外的入站客户端。')
@@ -183,6 +187,9 @@ def detail(api,email,snap):
     require(not r.get('group') and not r.get('clientHostRuleIds'),'有用户组或自定义主机规则，需专门评估。')
     require(isinstance(r.get('subId'),str) and r['subId'] and all(
         v.get('subId')!=r['subId'] for n,v in snap[2].items() if n!=email),'订阅 ID 缺失或被其他用户共享。')
+    for k in AUTH:
+        if r.get(k):
+            require(isinstance(r[k],str) and all(v.get(k)!=r[k] for n,v in snap[2].items() if n!=email),'用户认证字段与其他用户冲突。')
     return d
 
 
@@ -203,6 +210,8 @@ def membership(snap,email,d):
         for k in ('email','subId','enable','totalGB','expiryTime'):
             require(c.get(k)==r.get(k),'入站用户字段回读不同：'+k)
         proto=eligible(row)
+        fields={'vless':('uuid',),'tuic':('uuid','password'),'trojan':('password',),'hysteria':('auth',)}[proto]
+        require(all(isinstance(r.get(k),str) and r[k] for k in fields),'实际协议认证缺失。')
         if proto=='vless':
             require(c.get('id')==r.get('uuid') and c.get('flow')==boot.FLOW,'VLESS 认证或 Flow 不符。')
         if proto=='tuic':
@@ -397,8 +406,10 @@ def plan_operation(api,op):
         elif op=='reset':
             require(old['client'].get('enable') is False,'请先停用用户，再执行重置。')
     print('操作：'+op+'；目标用户：'+email+'；最终授权 ID：'+','.join(map(str,target)))
+    if op in ('add','edit'):
+        print('配额 GiB：'+str(quota)+'；有效天数：'+str(days)+'；周期：'+reset+' / '+str(day))
     if op=='edit':
-        print('将设置配额、从当前时刻起的有效期和重置周期；不改变凭据。')
+        print('有效期自当前时刻起重新计算，不改变凭据。')
     if op=='permissions':
         print('先撤销不再授权的入站，再追加新授权；跨请求非原子。')
     print('仅独立、可重装、未被主从或旧自动化任务管理的 SQLite 测试面板；备份后写入。')
@@ -410,7 +421,7 @@ def plan_operation(api,op):
 
 def users():
     print('【日常用户管理】可读取现有 v3.12.0 面板；写入仅独立 SQLite 测试面板。')
-    panel=inv.input_panel('目标面板')
+    panel=server_registry.select_api('目标面板')
     if panel is None:
         return
     api=UserAPI(panel)

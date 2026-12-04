@@ -5,7 +5,7 @@ GROUPS=(
   ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
-  ('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
+  ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
   ('主从连接及同步规划（不注册）','node-plan'),('已关联节点状态','node-status'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
@@ -31,7 +31,7 @@ GROUPS=(
   ('新 SSH 会话确认','firewall-keep'),('开机持久化','firewall-persist'),
   ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
   ('移除运行规则','firewall-rollback'))),
- ('备份及恢复',(
+ ('备份管理',(
   ('本机 SQLite 与配置备份','backup'),)),
  ('工具设置及高级诊断',(
   ('角色与 API 模式','setup'),('部署预检','preflight'),
