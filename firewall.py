@@ -93,10 +93,18 @@ def ssh_ports():
     return ssh | {current}, digest
 
 
-def render(ssh):
+def checked_extra_tcp(value):
+    # Only the explicitly reviewed optional HTTPS subscription port. No
+    # arbitrary firewall openings, and old manifests keep their exact rules.
+    if not isinstance(value,(list,tuple)) or list(value) not in ([],[2443]) or any(type(x) is not int for x in value):
+        raise FirewallError('仅允许明确选择的 TCP 2443 订阅中心端口。')
+    return set(value)
+
+
+def render(ssh,extra_tcp=()):
     if not ssh or any(type(p) is not int or not 1 <= p <= 65535 for p in ssh):
         raise FirewallError('SSH 端口不合法或为空。')
-    tcp = ', '.join(map(str, sorted(TCP | set(ssh))))
+    tcp = ', '.join(map(str, sorted(TCP | set(ssh) | checked_extra_tcp(extra_tcp))))
     udp = ', '.join(map(str, sorted(UDP)))
     # create 在表已存在时失败，整个事务不生效；不删除、刷新其他表。
     return f'''create table inet {TABLE}
@@ -238,6 +246,7 @@ def read_state():
         obj = json.loads(STATE.read_text())
         if not re.fullmatch(r'[0-9a-f]{16}', obj['id']) or obj['phase'] not in ('pending', 'kept'):
             raise ValueError
+        checked_extra_tcp(obj.get('extra_tcp',[]))
         return obj
     except (ValueError, KeyError, TypeError):
         raise FirewallError('试运行状态文件异常，请人工处理。') from None
@@ -278,17 +287,22 @@ def firewall_rollback():
     rollback()
 
 
-def firewall(*, ask=None):
+def firewall(*, ask=None,extra_tcp=()):
     ask = input if ask is None else ask
+    extra=checked_extra_tcp(extra_tcp)
     print('【防火墙试运行】仅适用通过预检的新服务器，不修改开机规则。')
     if ask('模式 [1 预览/2 试运行]（默认 1）：').strip() != '2':
-        print(render({22}))
+        print(render({22},sorted(extra)))
         print('[预览] SSH 22 仅示例。实际试运行将重新检测 SSH 端口。')
         return
     if os.path.lexists(BOOT_STATE):
         raise FirewallError('已有持久化记录，禁止再次试运行。')
     old_tables, ssh, digest = safety_check()
-    rules = render(ssh)
+    if extra:
+        ports,_=parse_listeners(checked(['ss','-H','-lntp']))
+        if extra & ports:
+            raise FirewallError('独立订阅中心端口已占用。')
+    rules = render(ssh,sorted(extra))
     print(rules)
     print('【重要】保留当前 SSH 会话，确认可用云控制台；新 SSH 登录成功后才保留规则。')
     print('未确认将在约 180 秒后删除本工具表。仅保护运行时，不写开机规则。')
@@ -305,6 +319,8 @@ def firewall(*, ask=None):
         trial = secrets.token_hex(8)
         state = {'id': trial, 'phase': 'pending', 'session': digest,
                  'deadline': time.monotonic() + TIMEOUT, 'ssh_ports': sorted(ssh)}
+        if extra:
+            state['extra_tcp']=sorted(extra)
         write_state(state)
         service = unit(trial)
         armed = False

@@ -97,12 +97,19 @@ def configured_ports():
 
 def validate_manifest(value):
     try:
-        if not isinstance(value,dict) or value['schema']!=1:
+        if not isinstance(value,dict) or value['schema'] not in (1,2):
             raise ValueError
         ports=value['ssh_ports']
         if not isinstance(ports,list) or not ports or sorted(set(ports))!=ports:
             raise ValueError
-        fw.render(set(ports))
+        expected={'schema','ssh_ports','rule_digest','ssh_digest','script'}
+        if value['schema']==2:
+            expected.add('extra_tcp')
+            if value.get('extra_tcp')!=[2443]:
+                raise ValueError
+        if set(value)!=expected:
+            raise ValueError
+        fw.render(set(ports),value.get('extra_tcp',[]))
         for key in ('rule_digest','ssh_digest'):
             if not re.fullmatch(r'[0-9a-f]{64}',value[key]):
                 raise ValueError
@@ -139,8 +146,12 @@ def candidate():
     current,_=fw.ssh_ports()
     if not current<=ports or not configured_ports()<=ports:
         raise fw.FirewallError('当前或配置的 SSH 端口未被试运行规则覆盖。')
-    return validate_manifest({'schema':1,'ssh_ports':sorted(ports),'rule_digest':state['rule_digest'],
-                              'ssh_digest':ssh_config_digest(),'script':str(SCRIPT)})
+    extra=fw.checked_extra_tcp(state.get('extra_tcp',[]))
+    plan={'schema':2 if extra else 1,'ssh_ports':sorted(ports),'rule_digest':state['rule_digest'],
+          'ssh_digest':ssh_config_digest(),'script':str(SCRIPT)}
+    if extra:
+        plan['extra_tcp']=sorted(extra)
+    return validate_manifest(plan)
 
 
 def persist_enable(*, ask=None):
@@ -182,7 +193,7 @@ def boot_apply():
         items=fw.tables()
         if not fw.allowed_tables(items) or fw.read_state():
             raise fw.FirewallError('已存在其他规则或试运行状态，不覆盖。')
-        rules=fw.render(set(plan['ssh_ports']))
+        rules=fw.render(set(plan['ssh_ports']),plan.get('extra_tcp',[]))
         nft=fw.nft_binary()
         fw.checked([nft,'-c','-f','-'],rules)
         if fw.tables()!=items:
@@ -191,9 +202,11 @@ def boot_apply():
             fw.checked([nft,'-f','-'],rules)
             if fw.fingerprint()!=plan['rule_digest'] or not items<=fw.tables():
                 raise fw.FirewallError('开机规则回读不同。')
-            fw.write_state({'id':secrets.token_hex(8),'phase':'kept',
-                            'ssh_ports':plan['ssh_ports'],'rule_digest':plan['rule_digest'],
-                            'origin':'boot'})
+            state={'id':secrets.token_hex(8),'phase':'kept',
+                   'ssh_ports':plan['ssh_ports'],'rule_digest':plan['rule_digest'],'origin':'boot'}
+            if plan.get('extra_tcp'):
+                state['extra_tcp']=plan['extra_tcp']
+            fw.write_state(state)
         except BaseException:
             # 本次加载前已确认不存在同名表；仅回收本工具表，保留其他规则。
             try:

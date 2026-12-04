@@ -8,7 +8,7 @@ import os
 import pathlib
 import re
 import time
-import stat
+import http.client
 
 import daily_users as daily
 import existing_inventory as inv
@@ -30,7 +30,7 @@ import cert_reload as reload
 
 VERSION='0.1.12'  # legacy journal format, kept readable
 NEW_VERSION='0.7.0'
-OPTIONS={'mode','region','center','publish_auto'}
+OPTIONS={'mode','region','center','center_public','publish_auto'}
 STATE=pathlib.Path('/etc/vps-manager/deploy-plan.json')
 PROTOCOLS=tuple(s[0] for s in drafts.SPECS)
 DOMAINS=('panel','node','subscription')
@@ -53,7 +53,7 @@ def domains_for(p):
 
 
 def advanced(p):
-    return p.get('options',{'mode':'legacy','region':'','center':False,'publish_auto':False})
+    return p.get('options',{'mode':'legacy','region':'','center':False,'center_public':False,'publish_auto':False})
 
 
 def validate(p):
@@ -64,7 +64,8 @@ def validate(p):
         require(isinstance(o,dict) and set(o)==OPTIONS,'部署选项不完整。')
         require(o['mode'] in ('auto','semi') and isinstance(o['region'],str)
                 and re.fullmatch(registry.REGION,o['region']),'部署模式或地区无效。')
-        require(type(o['center']) is bool and type(o['publish_auto']) is bool,'订阅选项无效。')
+        require(all(type(o[k]) is bool for k in ('center','center_public','publish_auto')),'订阅选项无效。')
+        require(not o['center_public'] or o['center'],'公网订阅中心必须先选择部署中心。')
         require(o['mode']!='auto' or (p['cloudflare_mode']=='auto' and p['xui_mode']=='auto'),
                 '全自动模式要求两类 API 自动。')
         require(not (o['center'] or o['publish_auto']) or
@@ -221,7 +222,7 @@ def collect_plan():
     prefix=drafts.validate_prefix(input('节点名称前缀（同时用作订阅标题）：').strip())
     target=cert.domain_name(input('已验证适用的 REALITY 目标域名：'))
     user=''; selection=[]; quota=days=0; reset='never'; day=1
-    publish=False; center=False; publish_auto=False
+    publish=False; center=False; center_public=False; publish_auto=False
     if role=='master':
         user=boot.name(input('初始用户标识：').strip())
         selected=input('授权协议 [vless,hysteria,tuic,trojan]（默认全部）：').strip()
@@ -234,12 +235,14 @@ def collect_plan():
         if ui=='auto':
             publish_auto=mode=='auto' or yes_no('自动发布获授权入站到本地订阅？[y/n]（默认 y）：')
             publish=yes_no('测试机开放公网原生订阅 2096？[y/n]（默认 n）：','n')
-            center=yes_no('部署本机独立在线订阅中心（仅回环2443）？[y/n]（默认 y）：')
+            center=yes_no('部署独立在线订阅中心（2443）？[y/n]（默认 y）：')
+            if center:
+                center_public=yes_no('明确允许公网 TCP 2443（须云安全组放行）？[y/n]（默认 n）：','n')
     p={'role':role,'cloudflare_mode':cf,'xui_mode':ui,'zone':zone,'ip':ip,'domains':domains,
        'acme':method,'email':email,'staging':staging,'timezone':timezone,'swap':swap,'bbr':bbr,
        'prefix':prefix,'target':target,'user':user,'protocols':[x for x in PROTOCOLS if x in selection],
        'quota':quota,'days':days,'reset':reset,'reset_day':day,'public':publish,
-       'options':{'mode':mode,'region':region,'center':center,'publish_auto':publish_auto}}
+       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto}}
     validate(p)
     init.plan(timezone,swap,bbr)
     return p
@@ -255,10 +258,12 @@ def show_plan(p):
     print('节点：'+p['prefix']+'；REALITY 目标：'+p['target'])
     print('用户：'+p['user']+'；授权协议：'+','.join(p['protocols']))
     print('流量 GiB：'+str(p['quota'])+'；有效天数：'+str(p['days'])+'；重置：'+p['reset']+' / '+str(p['reset_day']))
-    print('公网原生订阅：'+str(p['public'])+'；在线中心仅回环：'+str(advanced(p)['center'])+'；管理面板始终经 SSH 隧道。')
+    print('公网原生订阅：'+str(p['public'])+'；在线中心：'+('公网2443' if advanced(p)['center_public'] else '回环2443' if advanced(p)['center'] else '不部署')+'；管理面板始终经 SSH 隧道。')
     for i,step in enumerate(steps(p),1):
         print(str(i)+'. '+step+('（检查点）' if step in CHECKPOINTS else ''))
     print('仅测试 VPS；需要云控制台；不修改已有代理服务器。证书及服务真实验收待完成。')
+    if advanced(p)['center_public']:
+        print('独立中心公开 TCP 2443，云安全组须放行；管理面板仍为回环。')
 
 
 def deploy_plan():
@@ -336,7 +341,7 @@ def check_dns(p):
         try:
             public.dns_check(p['domains'][k],p['ip'])
         except public.PublicError:
-            print('[等待] 请完成三个域名的灰云 A 记录并等待解析生效，再运行 deploy-run。')
+            print('[等待] 请完成计划内所有域名的灰云 A 记录并等待解析生效，再运行 deploy-run。')
             return False
     return True
 
@@ -364,7 +369,7 @@ def checkpoint(step,s):
             # The user confirms separately from a fresh SSH connection.
             print('[等待] 保留原 SSH；另开不复用连接的 SSH，运行 vps-manager firewall-keep 并输入 YES，然后运行 vps-manager deploy-run。')
             return False
-        if state.get('phase')=='kept' and state.get('rule_digest') and fw.fingerprint()==state['rule_digest']:
+        if state.get('phase')=='kept' and state.get('rule_digest') and fw.fingerprint()==state['rule_digest'] and fw.checked_extra_tcp(state.get('extra_tcp',[]))==extra_ports(p):
             return True
         print('[等待] 防火墙确认或规则摘要不符合要求。')
         return False
@@ -413,11 +418,14 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
         init.ensure_fresh(p['role'])
         return dns_apply(p['zone'],dns_plan(p['zone'],d[step.split(':')[1]],p['ip']),token(),approved=True)
     if step=='firewall-trial':
-        result=invoke(fw.firewall,{'模式 [1 预览/2 试运行]（默认 1）：':'2'},
+        operation=fw.firewall
+        if extra_ports(p):
+            operation=lambda *,ask:fw.firewall(ask=ask,extra_tcp=sorted(extra_ports(p)))
+        result=invoke(operation,{'模式 [1 预览/2 试运行]（默认 1）：':'2'},
                       interactive=['开始试运行？[输入 YES 确认]：'])
         if result:
             state=fw.read_state()
-            require(state and state.get('phase')=='pending' and state.get('rule_digest'),'试运行状态未确认。')
+            require(state and state.get('phase')=='pending' and state.get('rule_digest') and fw.checked_extra_tcp(state.get('extra_tcp',[]))==extra_ports(p),'试运行状态未确认。')
             s['trial_id']=state['id']
         return result
     if step=='firewall-persist':
@@ -480,6 +488,17 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
         return backup()
     raise DeployError('未知部署步骤。')
 
+
+
+def extra_ports(p):
+    return {2443} if advanced(p)['center_public'] else set()
+
+
+def check_deploy_firewall(p):
+    public.check_firewall()
+    if extra_ports(p):
+        require(fw.checked_extra_tcp(persist.read_manifest().get('extra_tcp',[]))==extra_ports(p),
+                '防火墙未包含已确认的独立中心端口。')
 
 
 def approved_stage(p,fn,prompt,values=None):
@@ -550,30 +569,41 @@ def publish_authorized(p):
         require(all(r['excludeFromSub'] is True for r in rows.values()),
                 '已有发布或部分发布；禁止重试，使用只读恢复核验。')
         drafts.backup_database()
-        fields=('remark','protocol','port','listen','excludeFromSub','subSortIndex','total','expiryTime',
-                'trafficReset','trafficResetDay','disableFlow','settings','streamSettings','sniffing',
-                'enable','tag','preserveClientTraffic','shareAddrStrategy','shareAddr')
         for i in sorted(ids):
             before=__import__('node_registration').snap(api)
             current,actual_ids=initial_publication(p,local)
             require(actual_ids==ids and set(current)==set(before[1]),'发布前入站集合发生变化。')
-            row=before[1][i]
-            require(row['excludeFromSub'] is True,'待发布入站状态异常。')
-            body={k:row[k] for k in fields if k in row}
-            require(all(k in body for k in fields if k!='preserveClientTraffic'),'完整更新字段缺失。')
-            for k in ('settings','streamSettings','sniffing'):
-                if isinstance(body[k],dict):
-                    body[k]=json.dumps(body[k],separators=(',',':'))
-            body['excludeFromSub']=False
-            expected=(before[0],dict(before[1]),before[2])
-            expected[1][i]=dict(row,excludeFromSub=False)
-            daily.decode(daily.response(api,'POST','inbounds/update/'+str(i),body))
-            after=__import__('node_registration').snap(api)
-            require(daily.stable(after)==daily.stable(expected),'发布回读不同，禁止继续。')
+            require(all(boot.config_hash(current[j])==boot.config_hash(before[1][j])
+                        and current[j]['enable']==before[1][j]['enable'] for j in current),
+                    '两次入站核验不一致。')
+            publish_inbound(api,before,i)
             initial_publication(p,local)
         sub.verify_bundle(sub.subscription_bundle())
     print('[成功] 仅获授权入站已发布并通过真实本地订阅回读。')
     return True
+
+
+def publish_inbound(api,before,i):
+    # A single fixed endpoint, one flag change, strict complete panel readback.
+    # Shared by the production coordinator and isolated real-panel contract.
+    row=before[1][i]
+    require(row.get('nodeId') in (None,0) and row.get('enable') is True
+            and row.get('excludeFromSub') is True,'待发布入站状态异常。')
+    fields=('remark','protocol','port','listen','excludeFromSub','subSortIndex','total','expiryTime',
+            'trafficReset','trafficResetDay','disableFlow','settings','streamSettings','sniffing',
+            'enable','tag','preserveClientTraffic','shareAddrStrategy','shareAddr')
+    body={k:row[k] for k in fields if k in row}
+    require(all(k in body for k in fields if k!='preserveClientTraffic'),'完整更新字段缺失。')
+    for k in ('settings','streamSettings','sniffing'):
+        if isinstance(body[k],dict):
+            body[k]=json.dumps(body[k],separators=(',',':'))
+    body['excludeFromSub']=False
+    expected=(before[0],dict(before[1]),before[2])
+    expected[1][i]=dict(row,excludeFromSub=False)
+    daily.decode(daily.response(api,'POST','inbounds/update/'+str(i),body))
+    after=__import__('node_registration').snap(api)
+    require(daily.stable(after)==daily.stable(expected),'发布回读不同，禁止继续。')
+    return after
 
 
 def install_local_center(p):
@@ -593,7 +623,9 @@ def install_local_center(p):
                                   'vps-manager-subscription-center','-tokenScope','admin')
         tokens=[x.partition(':')[2].strip() for x in token_output.splitlines() if x.startswith('apiToken:')]
         require(len(tokens)==1 and re.fullmatch(r'[A-Za-z0-9_.~-]{20,512}',tokens[0]),'专用面板 Token 创建结果未确认。')
-        cfg=online.validate({'schema':1,'domain':domain,'port':2443,'bind':'127.0.0.1',
+        bind=p['ip'] if advanced(p)['center_public'] else '127.0.0.1'
+        check_deploy_firewall(p)
+        cfg=online.validate({'schema':1,'domain':domain,'port':2443,'bind':bind,
             'panels':[{'url':'https://'+api.host+':2053'+api.path,'token':tokens[0],
                        'guid':registry.identity(api),'region':advanced(p)['region'],'loopback':True}],
             'accounts':{}})
@@ -609,7 +641,60 @@ def install_local_center(p):
         center_admin.ensure_units(folder,create=True)
         center_admin.export_urls(new,p['user'],capability)
         center_admin.activate(new,state)
+        try:
+            verify_center(p,new,state,capability)
+        except BaseException:
+            # Never leave an unverified new public endpoint active.
+            state['phase']='pending'
+            center_admin.save_state(state)
+            with contextlib.suppress(Exception):
+                center_admin.stop_service()
+            raise
     return True
+
+
+def verify_center(p,cfg,state,token):
+    require(cfg['domain']==p['domains']['subscription'] and cfg['port']==2443 and
+            cfg['bind']==(p['ip'] if advanced(p)['center_public'] else '127.0.0.1') and
+            len(cfg['panels'])==1 and cfg['panels'][0]['region']==advanced(p)['region'] and
+            set(cfg['accounts'])=={p['user']},'订阅中心与部署计划不符。')
+    require(state['phase']=='verified' and center_admin.is_active() and
+            center_admin.is_active(center_admin.RENEW+'.timer'),'订阅中心服务或定时器未确认。')
+    center_admin.ensure_units(center_admin.folder_for(cfg,state))
+    require(center_admin.cert_digest(center_admin.folder_for(cfg,state),cfg['domain'])==state['cert_digest'],
+            '订阅中心证书摘要改变。')
+    require(online.authenticate(cfg,token)==p['user'],'私有订阅链接与账号不一致。')
+    c=online.capture(cfg)
+    nodes,_=online.authorized_nodes(cfg,c,p['user'],cfg['accounts'][p['user']])
+    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=cfg['bind'],timeout=90,
+                         context=__import__('ssl').create_default_context())
+    try:
+        conn.request('GET','/v1/'+token+'/direct',headers={'Host':cfg['domain']+':'+str(cfg['port'])})
+        response=conn.getresponse()
+        raw=response.read(online.MAX_BODY+1)
+        require(response.status==200 and len(raw)<=online.MAX_BODY and
+                json.loads(raw)==online.render(cfg,token,nodes,'direct'),'真实 HTTPS 订阅内容核验失败。')
+    except (OSError,http.client.HTTPException,ValueError):
+        raise DeployError('真实 HTTPS 订阅请求未确认。') from None
+    finally:
+        conn.close()
+    center_admin.tls_probe(cfg,attempts=1)
+    return True
+
+
+def existing_center_token(p,cfg):
+    # Locate only a matching root-private export; never print its path or URL.
+    prefix=online.base_url(cfg)+'/v1/'
+    for path in center_admin.LINKS.glob('subscription-*.json'):
+        entry=boot.private_json(path)
+        if entry.get('account')!=p['user']:
+            continue
+        value=entry.get('mihomo_direct')
+        if isinstance(value,str) and value.startswith(prefix) and value.endswith('/direct'):
+            token=value[len(prefix):-7]
+            if re.fullmatch(online.TOKEN,token) and online.digest(token)==cfg['accounts'][p['user']]['token_hash']:
+                return token
+    raise DeployError('没有与当前账号匹配的私有链接文件；禁止猜测或轮换。')
 
 
 def reconcile_evidence(step,p):
@@ -618,7 +703,7 @@ def reconcile_evidence(step,p):
     if step=='yaml-dependency':
         return init.installed('python3-yaml')
     if step=='firewall-persist':
-        public.check_firewall()
+        check_deploy_firewall(p)
         return True
     if step.startswith('cert-issue:'):
         domain=p['domains'][step.split(':')[1]]
@@ -654,6 +739,10 @@ def reconcile_evidence(step,p):
         initial_publication(p,drafts.API(info,allow_settings=True))
         sub.verify_bundle(sub.subscription_bundle())
         return True
+    if step=='center-local':
+        cfg=center_admin.load()
+        state=center_admin.state_for(cfg)
+        return verify_center(p,cfg,state,existing_center_token(p,cfg))
     if step=='cert-reload':
         state=boot.private_json(reload.STATE)
         plan=reload.catalog()
@@ -675,7 +764,7 @@ def deploy_reconcile():
         require(s['phase']=='pending','当前没有未确认写入。')
         step=steps(s['plan'])[s['next']]
         if s['next']>steps(s['plan']).index('firewall-persist'):
-            public.check_firewall()
+            check_deploy_firewall(s['plan'])
         require(reconcile_evidence(step,s['plan']) is True,'尚无完整成功证据；保持 pending。')
         print('[通过] 已读取并核对步骤 '+step+' 的成功证据；没有重新执行该模块。')
         if input('仅将该步骤标记完成并保存进度？[YES]：').strip()!='YES':
@@ -712,7 +801,7 @@ def execute(s,dns_apply,dns_plan,backup):
         # Recheck the saved firewall before every later operation, including after resume.
         # A precondition failure does not imply a write was attempted.
         if s['next']>seq.index('firewall-persist'):
-            public.check_firewall()
+            check_deploy_firewall(s['plan'])
         if step.startswith('dns:') or (s['plan']['acme']=='dns' and step.startswith(('cert-test:','cert-issue:'))):
             token()
         if step in CHECKPOINTS:
