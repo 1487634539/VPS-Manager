@@ -167,7 +167,8 @@ class LabPanel:
 
 def inbound(p,label):
     body=drafts.payloads('Lab',DOMAIN,'target.lab.test',p.folder,('a'*43,'b'*43),'a'*16)[-1]
-    body.update(port=port(),listen='127.0.0.1',remark=label)
+    body.update(port=port(),listen='127.0.0.1',remark=label,
+                shareAddrStrategy='node',shareAddr='')
     result=p.request('inbounds/add',body)
     check(isinstance(result,dict) and type(result.get('id')) is int,'inbound create response mismatch')
     i=result['id']

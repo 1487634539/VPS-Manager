@@ -93,6 +93,7 @@ def capture(master,worker,*,lab=False,paused=False):
     bu=reg.validated_users(worker,b,allow_unattached=True)
     for wi,mi in mapping.items():
         ar,br=a[1][mi],b[1][wi]
+        reg.verify_share_addresses(ar,br)
         ac,bc=embedded(ar),embedded(br)
         require(set(ac)==set(bc),'主面板投影与实际从面板用户不一致。')
         for email in ac:

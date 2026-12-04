@@ -40,6 +40,21 @@ def validated_users(api,snapshot,*,allow_unattached=False):
     return records
 
 
+def share_strategy(row):
+    strategy=row.get('shareAddrStrategy')
+    address=row.get('shareAddr')
+    require(strategy in ('node','listen','custom') and isinstance(address,str),
+            '分享地址策略字段缺失或不受支持。')
+    if strategy=='custom':
+        cert.domain_name(address)
+    return strategy,address
+
+
+def verify_share_addresses(master_row,worker_row):
+    require(share_strategy(master_row)==share_strategy(worker_row),
+            '主从入站分享地址策略不一致；上游集中写入可能覆盖从节点域名。请先在主面板核对并恢复原分享地址策略。')
+
+
 def prepare(master,worker,tags):
     a=snap(master)
     b=snap(worker)
@@ -55,6 +70,11 @@ def prepare(master,worker,tags):
         tag_to_id[tag]=i
     require(set(tags)<=set(tag_to_id),'选择的 tag 已不存在。')
     selected={tag_to_id[t]:t for t in tags}
+    # v3.12.0 creates the central projection with node/empty. A later
+    # client mutation can push that value back into the worker. Never adopt
+    # a custom or listen strategy silently.
+    require(all(share_strategy(b[1][i])==('node','') for i in selected),
+            '新接入的选中入站必须先确认 node 分享地址策略且地址为空；自定义域名可能被上游覆盖，暂不自动迁移。')
     a_users=validated_users(master,a)
     b_users=validated_users(worker,b)
     for field in users.AUTH:
@@ -127,6 +147,8 @@ def verify_sync(master,worker,plan,ident,name,*,attempts=60,allow_lab=False):
             actual_remote={i:r for i,r in actual[1].items() if r.get('nodeId') not in (None,0)}
             actual_map=projection_map(actual_remote,selected,b[1],ident)
             require(actual_map==mapping,'同步期间入站映射变化。')
+            for wi,mi in actual_map.items():
+                verify_share_addresses(actual[1][mi],b[1][wi])
             require(set(actual[2])==expected_names,'同步期间用户集合变化。')
             for email,expect in plan['imported'].items():
                 d=users.detail(users.UserAPI(master),email,actual)

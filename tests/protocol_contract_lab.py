@@ -78,7 +78,8 @@ def fixture(p,protocol,decoy,*,email='labclient'):
     body=next(x for x in lab.drafts.payloads('Lab',lab.DOMAIN,'target.lab.test',p.folder,pair,short)
               if x['protocol']==protocol)
     dest_port=udp_port() if protocol in ('hysteria','tuic') else lab.port()
-    body.update(port=dest_port,listen='127.0.0.1',remark='Lab-'+protocol)
+    body.update(port=dest_port,listen='127.0.0.1',remark='Lab-'+protocol,
+                shareAddrStrategy='node',shareAddr='')
     if protocol=='tuic':
         body['settings']['server']['log_level']='debug'
     if protocol=='vless':
