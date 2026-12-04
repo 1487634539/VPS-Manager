@@ -39,6 +39,9 @@ def require_pair(actual,domain):
 
 def catalog(*,allow_migrating=False):
     import worker_entry as worker
+    import cluster_transition as transition
+    if os.path.lexists(transition.STATE):
+        return transition.catalog()
     if os.path.lexists(worker.STATE):
         return worker_catalog()
     info=drafts.private_record()
@@ -148,10 +151,16 @@ def worker_binding(p,snap,settings,info):
     expected={x[0]:(p['prefix']+'-'+x[1],x[3]) for x in drafts.SPECS}
     if len(rows)!=4 or {r.get('protocol') for r in rows.values()}!=set(expected):
         raise ReloadError('从机四协议目录不完整。')
+    master=p['role']=='master'
     if (settings.get('webListen')!='127.0.0.1' or settings.get('webPort')!=2053
         or str(settings.get('webBasePath','')).strip('/')!=info['base_path']
-        or settings.get('subEnable') is not False or settings.get('subListen')!='127.0.0.1'):
-        raise ReloadError('从机面板或订阅监听配置变化。')
+        or settings.get('subEnable') is not master or settings.get('subListen')!='127.0.0.1'):
+        raise ReloadError('本机面板或订阅监听配置变化。')
+    if master:
+        domain=p['domains']['subscription']
+        if settings.get('subPort')!=2096 or settings.get('subDomain')!=domain:
+            raise ReloadError('主机原生回环订阅绑定变化。')
+        require_pair((settings.get('subCertFile'),settings.get('subKeyFile')),domain)
     require_pair((settings.get('webCertFile'),settings.get('webKeyFile')),panel_domain)
     result={}
     tags=set()
@@ -177,7 +186,11 @@ def worker_binding(p,snap,settings,info):
                 raise ReloadError('从机 TLS 证书配置不唯一。')
             require_pair((files[0].get('certificateFile'),files[0].get('keyFile')),node)
         result[str(i)]={'hash':boot.config_hash(clean),'tag':row['tag']}
-    return {'role':'node','panel':panel_domain,'subscription':None,'domains':sorted({panel_domain,node}),
+    domains={panel_domain,node}
+    if master:
+        domains.add(p['domains']['subscription'])
+    return {'role':'cluster-master' if master else 'node','panel':panel_domain,
+            'subscription':p['domains']['subscription'] if master else None,'domains':sorted(domains),
             'ports':[],'binding_hash':boot.digest({'guid':snap[0],'rows':result,'settings':settings})}
 
 
@@ -225,6 +238,11 @@ def verify(plan):
         raise ReloadError('x-ui 未运行。')
     if plan.get('role')=='node':
         _,needed=worker_runtime(plan)
+    elif plan.get('role')=='cluster-master':
+        import cluster_transition as transition
+        _,needed=transition.runtime(plan)
+        panel.listeners_check()
+        sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
     else:
         panel.listeners_check()
         sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
@@ -251,14 +269,17 @@ def reconcile(state,plan):
     if current==state.get('loaded'):
         print('[跳过] 绑定证书未变化，不重启服务。')
         return
-    runtime=worker_runtime(plan) if plan.get('role')=='node' else None
+    runtime_fn=worker_runtime if plan.get('role')=='node' else None
+    if plan.get('role')=='cluster-master':
+        from cluster_transition import runtime as runtime_fn
+    runtime=runtime_fn(plan) if runtime_fn else None
     # Persist pending before requesting a restart. Unknown result is never automatically retried.
     state.update(phase='pending',pending=current)
     save(state)
     try:
         panel.cmd(['systemctl','restart','x-ui'],timeout=60)
         verify(plan)
-        if runtime is not None and worker_runtime(plan)!=runtime:
+        if runtime is not None and runtime_fn(plan)!=runtime:
             raise ReloadError('重启期间从机用户授权或入站状态变化；停止自动重试。')
         if catalog()!=plan or snapshots(plan['domains'])!=current:
             raise ReloadError('重启期间配置或证书再次变化。')

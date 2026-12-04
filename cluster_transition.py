@@ -1,0 +1,340 @@
+"""First managed-master cluster join. Explicit migration, no blind retry.
+
+Only a new tool-deployed master with a verified independent center and a
+new empty worker. Native public subscription must already be disabled.
+The old journal and private recovery manifest are kept; not a generic
+adoption or automatic rollback of a production panel.
+"""
+import contextlib
+import json
+import os
+import pathlib
+import re
+import secrets
+
+import bootstrap_client as boot
+import certificate as cert
+import cert_reload as reload
+import cluster_users as cluster
+import daily_users as daily
+import existing_inventory as inv
+import inbound_drafts as drafts
+import managed_panel as managed
+import node_planning as nodes
+import node_registration as reg
+import online_subscription as online
+import public_entry as public
+import server_registry as registry
+import subscription as sub
+import subscription_center as center
+
+STATE=pathlib.Path('/etc/vps-manager/cluster-transition.json')
+
+
+def require(ok,msg):
+    if not ok:
+        raise cluster.ClusterError(msg)
+
+
+def present():
+    return os.path.lexists(STATE)
+
+
+def read_state(*,phases=('ready',)):
+    s=boot.private_json(STATE)
+    require(s.get('schema')==1 and s.get('phase') in phases,'主从迁移状态未确认；禁止写入或自动重试。')
+    for k in ('master','worker','plan_hash','panels_hash'):
+        require(isinstance(s.get(k),str) and re.fullmatch(r'[0-9a-f]{64}',s[k]),'主从迁移标识异常。')
+    return s
+
+
+def local_plan():
+    import deploy_wizard as wizard
+    s=wizard.read_state()
+    p=s['plan']
+    require(s['phase']=='complete' and p['role']=='master' and p.get('options',{}).get('center') is True,
+            '仅支持已完成独立中心的新主机部署。')
+    require(not managed.present(),'已有多用户迁移记录；当前首次接入不接管。')
+    return p
+
+
+def native_private():
+    # Never silently change an existing public native subscription.
+    if os.path.lexists(public.STATE):
+        require(boot.private_json(public.STATE).get('phase')=='disabled',
+                '原生公网订阅仍在使用或状态未知，请先确认用户改用独立中心。')
+    for suffix in ('.socket','.service'):
+        require(cert.call(['systemctl','is-active',public.NAME+suffix])[1] in ('inactive','failed','unknown'),
+                '原生公网入口未停止。')
+    require(public.local_addresses()==['127.0.0.1:2096'],'原生订阅不是唯一回环监听。')
+    public.check_firewall()
+
+
+def same_api(a,b):
+    return (a.host,a.port,a.path,a.dial_host)==(b.host,b.port,b.path,b.dial_host)
+
+
+def account_check(cfg,capture):
+    for email,entry in cfg['accounts'].items():
+        require(email in capture['au'] and online.account_binding(capture['master'][0],capture['au'][email]['client'])==entry['binding'],
+                '订阅账号身份变化，禁止迁移。')
+        online.authorized_nodes(cfg,capture,email,entry)
+
+
+def local_binding(p,capture):
+    info=drafts.private_record()
+    a=capture['master']
+    local={i:r for i,r in a[1].items() if r.get('nodeId') in (None,0)}
+    settings=sub.read_settings(drafts.API(info,allow_settings=True))
+    return reload.worker_binding(p,(a[0],local,{}),settings,info)
+
+
+def reload_ready():
+    old=boot.private_json(reload.STATE)
+    require(old.get('phase')=='armed' and old.get('pending') is None and old.get('script')==str(reload.SCRIPT),
+            '旧重载状态未确认，需先核查。')
+    plan=reload.catalog()
+    require(old.get('plan')==plan and old.get('loaded')==reload.snapshots(plan['domains']),'原证书基线已变化。')
+    for k,v in reload.unit_contents(reload.SCRIPT).items():
+        managed.unit_exact(reload.UNITDIR/k,v)
+    require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active' and
+            cert.ok(['systemctl','is-enabled',reload.NAME+'.timer'])=='enabled','旧重载定时器未启用。')
+    require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),'旧重载任务正在执行。')
+    reload.verify(plan)
+    return old
+
+
+def worker_panel(worker,region,guid):
+    require(worker.dial_host==worker.host and re.fullmatch(registry.REGION,region),'从面板须 HTTPS 直连及合法地区。')
+    return {'url':'https://'+worker.host+':'+str(worker.port)+worker.path,'token':worker.token,
+            'guid':guid,'region':region,'loopback':False}
+
+
+def check_empty_worker(plan):
+    rows=plan['worker'][1]
+    require(not plan['worker'][2] and not plan['imported'] and len(rows)==4 and
+            {r.get('protocol') for r in rows.values()}==set(boot.PROTOCOLS),
+            '首次迁移只允许四协议空白从机。')
+    require(all(r.get('enable') is False and r.get('excludeFromSub') is True and
+                not boot.obj(r['settings'])['clients'] and r.get('shareAddrStrategy')=='custom'
+                for r in rows.values()),'从机存在已启用、已发布或非预期入站。')
+
+
+def preflight(p,cfg,worker,name,region,tags):
+    import deploy_wizard as wizard
+    require(not present(),'已有主从迁移记录，禁止覆盖。')
+    native_private()
+    state=center.state_for(cfg)
+    center.verify_phase(cfg,state)
+    require(len(cfg['panels'])==1 and cfg['panels'][0]['loopback'] is True and cfg['accounts'],
+            '独立中心必须处于单主机模式且已签发订阅。')
+    master=online.api_for(cfg['panels'][0])
+    local,_=wizard.local_api(p)
+    require(same_api(master,local) and registry.identity(master)==registry.identity(local),'中心主面板与部署实例不同。')
+    before=online.capture(cfg)
+    account_check(cfg,before)
+    old_reload=reload_ready()
+    binding=local_binding(p,before)
+    old_cert=reload.snapshots(binding['domains'])
+    # Exact selection, never silently include future inbounds.
+    reg_plan=reg.prepare(master,worker,tags,migrate_custom=True)
+    check_empty_worker(reg_plan)
+    require(daily.stable(reg_plan['master'])==daily.stable(before['master']),'主面板读回变化。')
+    entry=worker_panel(worker,region,reg_plan['worker'][0])
+    new=online.validate(dict(cfg,panels=[cfg['panels'][0],entry]))
+    daily.assert_available(reg.ROOT[reg_plan['master'][0]]/'last-registration.json')
+    for name_ in ('last-operation.json','sync-control.json'):
+        daily.assert_available(cluster.ROOT/reg_plan['master'][0]/name_)
+    for snap in (reg_plan['master'],reg_plan['worker']):
+        daily.assert_available(daily.ROOT/snap[0]/'last-operation.json')
+    return {'master':master,'registration':reg_plan,'new':new,'old_reload':old_reload,
+            'binding':binding,'certs':old_cert,'center_state':state}
+
+
+def registration_guard(master,worker,name,tags,plan):
+    s=read_state(phases=('pending',))
+    cfg=center.load()
+    require(len(cfg['panels'])==1 and same_api(master,online.api_for(cfg['panels'][0])) and
+            registry.identity(master)==s['master']==plan['master'][0] and
+            registry.identity(worker)==s['worker']==plan['worker'][0] and
+            s['plan_hash']==plan['digest'] and s['name']==name and s['tags']==sorted(tags),
+            '注册请求与已确认迁移计划不同。')
+    check_empty_worker(plan)
+    native_private()
+    require(not center.is_active() and not center.is_active(center.RENEW+'.timer') and
+            cert.call(['systemctl','is-active',reload.NAME+'.timer'])[1]=='inactive' and
+            cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),
+            '旧订阅或重载服务未停止。')
+
+
+def topology(*,phases=('ready',)):
+    s=read_state(phases=phases)
+    p=local_plan()
+    cfg=center.load()
+    require(len(cfg['panels'])==2 and boot.digest(cfg['panels'])==s['panels_hash'] and
+            cfg['panels'][0]['guid']==s['master'] and cfg['panels'][1]['guid']==s['worker'],
+            '受管主从配置发生变化。')
+    native_private()
+    c=online.capture(cfg)
+    require(local_binding(p,c)==s['binding'],'主机证书或静态入站基线变化。')
+    return s,cfg,c
+
+
+def catalog():
+    return topology()[0]['binding']
+
+
+def runtime(plan):
+    s,cfg,c=topology(phases=('ready','verifying'))
+    require(plan==s['binding'],'主机重载计划变化。')
+    ports={boot.PROTOCOLS[r['protocol']] for r in c['master'][1].values()
+           if r.get('nodeId') in (None,0) and r['enable']}
+    return cluster.baseline(c),ports
+
+
+def connected():
+    _,cfg,_=topology()
+    apis=[online.api_for(p) for p in cfg['panels']]
+    return apis[0],apis[1]
+
+
+def user_guard(master,workers):
+    if not present():
+        return reg.guard()
+    s,cfg,_=topology()
+    apis=cluster.worker_apis(workers)
+    require(len(apis)==1 and same_api(master,online.api_for(cfg['panels'][0])) and
+            same_api(apis[0],online.api_for(cfg['panels'][1])) and
+            registry.identity(master)==s['master'] and registry.identity(apis[0])==s['worker'],
+            '仅允许对已核验的本机主从执行集中用户写入。')
+    center.verify_phase(cfg,center.state_for(cfg))
+    require(center.is_active(center.RENEW+'.timer'),'订阅中心证书定时器未运行。')
+    state=boot.private_json(reload.STATE)
+    require(state.get('phase')=='armed' and state.get('pending') is None and state.get('plan')==s['binding']
+            and state.get('script')==str(reload.SCRIPT) and
+            cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','主机重载状态未确认。')
+
+
+def check_initial_https(p,cfg,c):
+    import deploy_wizard as wizard
+    token=wizard.existing_center_token(p,cfg)
+    require(online.authenticate(cfg,token)==p['user'],'原始订阅能力不匹配。')
+    nodes_,_=online.authorized_nodes(cfg,c,p['user'],cfg['accounts'][p['user']])
+    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=cfg['bind'],timeout=90)
+    try:
+        conn.request('GET','/v1/'+token+'/direct',headers={'Host':cfg['domain']+':'+str(cfg['port'])})
+        resp=conn.getresponse()
+        raw=resp.read(online.MAX_BODY+1)
+        require(resp.status==200 and len(raw)<=online.MAX_BODY and json.loads(raw)==online.render(cfg,token,nodes_,'direct'),
+                '原订阅链接实际返回不符。')
+    except (OSError,ValueError):
+        raise cluster.ClusterError('原订阅 HTTPS 验证失败。') from None
+    finally:
+        conn.close()
+
+
+def execute(p,cfg,worker,name,region,tags,reviewed):
+    with center.locked():
+        require(center.load()==cfg,'确认期间中心配置变化。')
+        fresh=preflight(p,cfg,worker,name,region,tags)
+        for key in ('binding','certs','old_reload','new','center_state'):
+            require(fresh[key]==reviewed[key],'确认期间部署基线变化。')
+        require(fresh['registration']['digest']==reviewed['registration']['digest'],'确认期间主从配置变化。')
+        # Root-private recovery evidence contains old center credentials.
+        folder=reg.ROOT/fresh['registration']['master'][0]
+        cert.private_dir(reg.ROOT)
+        cert.private_dir(folder)
+        backup=folder/('transition-'+secrets.token_hex(12)+'.json')
+        boot.save_to(backup,{'center_config':cfg,'center_state':fresh['center_state'],'reload':fresh['old_reload']},initial=True)
+        state={'schema':1,'phase':'pending','master':fresh['registration']['master'][0],
+               'worker':fresh['registration']['worker'][0],'plan_hash':fresh['registration']['digest'],
+               'name':name,'tags':sorted(tags),'binding':fresh['binding'],'panels_hash':boot.digest(fresh['new']['panels']),
+               'recovery':str(backup)}
+        boot.save_to(STATE,state,initial=True)
+        try:
+            cert.ok(['systemctl','stop',reload.NAME+'.timer'])
+            require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),'旧重载任务正在执行。')
+            center.call('stop',center.RENEW+'.timer')
+            cs=fresh['center_state']
+            cs['phase']='pending'
+            center.save_state(cs)
+            center.stop_service()
+            reg.execute(fresh['master'],worker,name,tags,fresh['registration'],transition=True)
+            new=fresh['new']
+            c=online.capture(new)
+            account_check(new,c)
+            require(local_binding(p,c)==state['binding'],'注册改变主机固定配置。')
+            require(reload.snapshots(state['binding']['domains'])==fresh['certs'],'迁移期间证书变化。')
+            center.save_config(new)
+            state['phase']='verifying'
+            boot.save_to(STATE,state)
+            reload.verify(state['binding'])
+            new_reload=dict(fresh['old_reload'],plan=state['binding'],loaded=fresh['certs'])
+            reload.save(new_reload)
+            center.activate(new,cs)
+            check_initial_https(p,new,online.capture(new))
+            state['phase']='ready'
+            boot.save_to(STATE,state)
+            cert.ok(['systemctl','start',reload.NAME+'.timer'])
+            require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','主机重载定时器未恢复。')
+        except BaseException:
+            state['phase']='failed'
+            # Never restore databases or repeat registration automatically.
+            with contextlib.suppress(Exception):
+                boot.save_to(STATE,state)
+            with contextlib.suppress(Exception):
+                cert.ok(['systemctl','stop',reload.NAME+'.timer'])
+            with contextlib.suppress(Exception):
+                center.call('stop',center.RENEW+'.timer')
+            with contextlib.suppress(Exception):
+                center.stop_service()
+            print('[中止] 主从迁移未完整确认；保留原配置备份与注册记录，禁止自动重试。')
+            raise
+    print('[成功] 首次主从登记、旧订阅链接、主机证书重载已完成本机验证。')
+    print('从机入站仍禁用且无用户，真实公网及集中授权仍需验收。')
+    return True
+
+
+def join():
+    cert.root_required()
+    require(not present(),'已有迁移记录，请先运行 cluster-join-status。')
+    p=local_plan()
+    cfg=center.load()
+    native_private()
+    master=online.api_for(cfg['panels'][0])
+    worker=registry.select_api('新从面板')
+    if worker is None:
+        return
+    name=input('从节点名称：').strip()
+    region=input('从节点地区代码：').strip().upper()
+    nodes.connection(worker,name)
+    require(re.fullmatch(registry.REGION,region),'地区代码无效。')
+    print('将向主机发送从面板凭据用于不保存的连接探测；仅隔离测试机。')
+    if input('确认从机由本工具准备且允许本机访问，并执行探测？[YES]：').strip()!='YES':
+        return
+    nodes.health_probe(nodes.probe(master,'nodes/test',worker,name))
+    direct=nodes.options(worker.get('inbounds/options'),direct=True)
+    tags=nodes.compare_options(direct,nodes.options(nodes.probe(master,'nodes/inbounds',worker,name),direct=False))
+    for i,tag in enumerate(tags,1):
+        print(str(i)+' | '+direct[tag][0]+' | '+str(direct[tag][1]))
+    selected=nodes.selection(input('精确同步入站编号（英文逗号分隔）：'),tags)
+    reviewed=preflight(p,cfg,worker,name,region,selected)
+    print('[通过] 只读检查：主机现有账号及订阅、证书重载、从机空白入站、同步范围一致。')
+    print('将暂停独立订阅中心及主机重载任务，注册并回读，然后保留原订阅能力恢复中心及重载。')
+    print('不启用从机入站，不增加账号授权；不自动恢复失败的未知写入。')
+    if input('确认首次接入并迁移现有主机服务？[YES]：').strip()=='YES':
+        return execute(p,cfg,worker,name,region,selected,reviewed)
+
+
+def status():
+    cert.root_required()
+    if not present():
+        print('尚无本机主从迁移记录。')
+        return
+    s=read_state(phases=('pending','verifying','ready','failed'))
+    print('主从迁移状态：'+s['phase'])
+    if s['phase']=='ready':
+        topology()
+        print('[通过] 实际主从拓扑与证书绑定匹配。')
+    else:
+        print('[提示] 不自动重试；请核对私有迁移备份、节点注册记录和服务状态。')

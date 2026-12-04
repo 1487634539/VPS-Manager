@@ -264,9 +264,16 @@ def pause_if_known(master,ident,name,tags,worker_guid):
     print('[保护] 已确认暂停新节点同步；已导入配置仍存在，需人工检查。')
 
 
-def execute(master,worker,name,tags,plan,existing_apis=None):
-    guard()
+def execute(master,worker,name,tags,plan,existing_apis=None,*,transition=False):
+    if transition:
+        from cluster_transition import registration_guard
+        registration_guard(master,worker,name,tags,plan)
+        require(not existing_apis,'迁移仅允许首次接入。')
+    else:
+        guard()
     with drafts.lock():
+        if transition:
+            registration_guard(master,worker,name,tags,plan)
         cert.private_dir(ROOT)
         folder=ROOT/plan['master'][0]
         cert.private_dir(folder)

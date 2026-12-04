@@ -389,7 +389,8 @@ def reset_counters(c,email):
 
 
 def execute(master,worker,before,email,op,expected,target):
-    reg.guard()
+    from cluster_transition import user_guard
+    user_guard(master,worker)
     precheck(before,email,op,expected,target)
     with drafts.lock():
         cert.private_dir(ROOT)
@@ -957,8 +958,9 @@ def select_cluster():
 
 
 def cluster_users():
+    from cluster_transition import present, connected
     print('【主从集中用户管理】独立测试环境；只向主面板提交写入。')
-    pair=select_cluster()
+    pair=connected() if present() else select_cluster()
     if pair is None:
         return
     master,worker=pair
@@ -984,7 +986,8 @@ def cluster_users():
             print(json.dumps(quota_report(before,email),ensure_ascii=False,indent=2))
             print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步；实际部署必须另行验收。')
             continue
-        reg.guard()
+        from cluster_transition import user_guard
+        user_guard(master,worker)
         for i,row in sorted(before['master'][1].items()):
             print(str(i)+' | '+('从节点 '+str(row['nodeId']) if row.get('nodeId') else '主节点')+' | '+row['protocol']+' | '+str(row['port']))
         if choice=='2':

@@ -368,6 +368,9 @@ def reconfigure():
             return
         require(panels[0]['guid']==old['panels'][0]['guid'],'不自动改变主面板身份。')
         new=center.validate(dict(old,panels=panels))
+        from cluster_transition import present
+        require(not present() or new['panels']==old['panels'],
+                '本机主从受管迁移已固定连接；当前版本不允许独立改变面板列表、地区或 Token。')
         c=center.capture(new)
         for email,entry in new['accounts'].items():
             # A deleted/recreated account does not silently acquire an old URL.
