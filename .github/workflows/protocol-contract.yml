@@ -4,6 +4,13 @@ on:
   push:
     branches: [main, dev/core-lifecycle]
     paths:
+      - 'cluster_users.py'
+      - 'node_registration.py'
+      - 'node_planning.py'
+      - 'existing_inventory.py'
+      - 'subscription.py'
+      - 'unified_profile.py'
+      - 'panel_install.py'
       - 'tests/protocol_contract_lab.py'
       - 'tests/panel_contract_lab.py'
       - 'inbound_drafts.py'

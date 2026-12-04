@@ -272,7 +272,7 @@ def await_usage(p,email,minimum,timeout=90):
         if value>=minimum:
             return value
         time.sleep(1)
-    raise RuntimeError('traffic accounting deadline exceeded')
+    raise RuntimeError('traffic accounting deadline exceeded: observed='+str(value)+' required='+str(minimum))
 
 
 def data_plane(master,worker,local,one,selected,after,server):

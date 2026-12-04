@@ -270,15 +270,19 @@ def cross_node(master,worker,protocol,binary,server):
         m=with_credentials(mp,record,protocol)
         w=with_credentials(wp,record,protocol)
         STAGE='cross-node shared traffic accumulation'
+        lab.check(lab.usage(master,email)==0 and lab.usage(worker,email)==0,'fresh shared user counters nonzero')
         fetch(master,binary,m,server,allowed=True)
         size=len(lab.PAYLOAD)
         first=lab.await_usage(master,email,size)
+        print('LAB measured bytes step 1: master='+str(first)+' worker='+str(lab.usage(worker,email))+' payload='+str(1*size),flush=True)
         lab.check(first<size+16*1024,'local count exceeded expected traffic')
         fetch(worker,binary,w,server,allowed=True)
         second=lab.await_usage(master,email,2*size)
+        print('LAB measured bytes step 2: master='+str(second)+' worker='+str(lab.usage(worker,email))+' payload='+str(2*size),flush=True)
         lab.check(second<2*size+32*1024,'cross-node count exceeded expected traffic')
         fetch(worker,binary,w,server,allowed=True)
         third=lab.await_usage(master,email,3*size)
+        print('LAB measured bytes step 3: master='+str(third)+' worker='+str(lab.usage(worker,email))+' payload='+str(3*size),flush=True)
         lab.check(third<3*size+48*1024,'combined count exceeded expected traffic')
         STAGE='cross-node eventual quota denial'
         deadline=time.monotonic()+75
