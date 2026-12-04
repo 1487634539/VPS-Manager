@@ -5,7 +5,7 @@
 - 一主七从受管扩容、已有独立测试面板非冲突用户导入、集中启用发布、精确授权及原 HTTPS Token 保留。
 - 节点名称、地区、HTTPS 管理端点/Token 变更；健康时准备地址迁移，旧端点不可用后核验同一实例及完整配置，再提交新地址。实际网络/DNS/证书切换不自动执行。
 - 两阶段授权迁移、空闲入站停用及取消发布、范围扩大、同步暂停恢复、受限退役、全量备份与写后证据恢复；v0.7 主机固定路径服务迁移、统一集群菜单及审计。
-- [八面板与生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47312997103)、[420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47319823023)、[四协议原阈值](https://github.com/1487634539/VPS-Manager/actions/runs/47319526465) 已通过。TUIC 计量异常尚无根因修复；禁止直接缩减 selected 范围；任意生产 VPS 接管、系统网络切换及实机验收尚未完成。最终候选另行回归。
+- [八面板与生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47312997103)、[420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47319823023)、[四协议原阈值](https://github.com/1487634539/VPS-Manager/actions/runs/47319526465) 已通过。TUIC 计量异常尚无根因修复；禁止直接缩减 selected 范围；任意生产 VPS 接管、系统网络切换及实机验收尚未完成。最终候选 ae7a57e3 的八面板及生命周期已通过，但 TUIC 共享计量再现超阈值；原阈值不变，新增独立源站字节证据和三个独立 TUIC 样本，候选未满足合并条件。
 
 ## 0.7.0（开发预览）
 

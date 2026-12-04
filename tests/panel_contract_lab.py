@@ -206,9 +206,14 @@ class Origin(http.server.BaseHTTPRequestHandler):
         payload=b'probe' if self.path.startswith('/probe/') else PAYLOAD
         self.send_response(200)
         self.send_header('Content-Length',str(len(payload)))
+        # Independent origin-side accounting. Header bytes are counted before
+        # BaseHTTPRequestHandler appends the terminating CRLF and flushes.
+        header_bytes=sum(map(len,self._headers_buffer))+2
         self.end_headers()
         try:
-            self.wfile.write(payload)
+            n=self.wfile.write(payload)
+            with self.server.seen_lock:
+                self.server.wire[self.path]=(header_bytes,n)
         except (BrokenPipeError,ConnectionResetError):
             pass
 
@@ -222,6 +227,7 @@ def origin():
         server.seen=set()
         server.seen_lock=threading.Lock()
         server.requests={}
+        server.wire={}
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:

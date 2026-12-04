@@ -123,3 +123,5 @@ TUIC 首次跨节点计量 295200 B（载荷 262144 B）超出既定阈值，原
 受管登记扩展至一主七从；已有独立测试面板接入、集中授权、两阶段迁移、空闲入站停用及退役、维护暂停/恢复、管理端点及地区修改、原订阅 Token 联动、完整备份与写后证据恢复。旧版固定服务路径需通过 fleet-upgrade 迁移。管理地址迁移支持健康时准备、旧端点失效后提交新端点，要求同一实例、原配置和独立 custom 数据面域名不变。实际 VPS 网络、DNS、证书、防火墙切换需另行完成。上游 v3.12.0 无已审查的无损同步范围缩减接口，禁止直接缩减。详见 [v0.8.0 多服务器验收计划](docs/v0.8.0多服务器验收计划.md)。
 
 候选尚未合并。[八面板与生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47312997103)、[420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47319823023)、[已有用户及实际管理地址变更合约](https://github.com/1487634539/VPS-Manager/actions/runs/47319527138) 的 lifecycle job、[四协议原阈值](https://github.com/1487634539/VPS-Manager/actions/runs/47319526465) 已通过。TUIC 重复计量异常根因尚未确认；最终候选集中回归以 Actions 为准。实机和生产验收未完成。
+
+最终候选 ae7a57e3 的 [真实八面板及生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47320215096)（含旧地址不可达后迁移）通过；[四协议矩阵](https://github.com/1487634539/VPS-Manager/actions/runs/47320214997) 的 TUIC 再次超阈值，故未满足整版合并条件。新增独立源站线速字节证据及三组 TUIC 复现矩阵，保留原阈值，不将复测通过等同根因修复。

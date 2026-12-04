@@ -29,7 +29,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        protocol: [vless, hysteria, tuic, trojan]
+        include:
+          - protocol: vless
+            sample: 1
+          - protocol: hysteria
+            sample: 1
+          - protocol: trojan
+            sample: 1
+          - protocol: tuic
+            sample: 1
+          - protocol: tuic
+            sample: 2
+          - protocol: tuic
+            sample: 3
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/protocol_contract_lab.py ${{ matrix.protocol }}

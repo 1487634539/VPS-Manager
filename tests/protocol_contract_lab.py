@@ -181,8 +181,10 @@ def fetch(p,binary,proxy,server,*,allowed):
             ready(client,listen)
             # Only retry positive reads with independent paths; never write APIs here.
             until=time.monotonic()+45 if allowed else time.monotonic()
+            attempts=[]
             while True:
                 token=('/' if allowed else '/probe/')+secrets.token_hex(16)
+                attempts.append(token)
                 good=False
                 try:
                     good=single_request(listen,server,token,lab.PAYLOAD if allowed else b'probe')
@@ -194,7 +196,21 @@ def fetch(p,binary,proxy,server,*,allowed):
                     return
                 if good and token in server.seen:
                     lab.check(server.requests.get(token)==1,'origin received duplicate request')
-                    return
+                    # Capture independent origin wire evidence; no payload, path,
+                    # account or credential enters stdout. The response may be
+                    # read by the client before the origin thread records its write.
+                    for _ in range(100):
+                        with server.seen_lock:
+                            wire=server.wire.get(token)
+                            counts=[server.requests.get(t,0) for t in attempts]
+                        if wire is not None:
+                            break
+                        time.sleep(.01)
+                    lab.check(wire is not None and wire[1]==len(lab.PAYLOAD) and sum(counts)==1,
+                              'origin wire evidence incomplete or duplicate request')
+                    request_bytes=len(('GET '+token+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())
+                    return {'attempts':len(attempts),'origin_requests':sum(counts),
+                            'http_upload':request_bytes,'http_header':wire[0],'http_body':wire[1]}
                 lab.check(token not in server.seen,'origin reached but response failed; do not retry bulk traffic')
                 if time.monotonic()>=until:
                     # Emit only fixed diagnostic categories, never raw logs or secrets.
@@ -322,7 +338,8 @@ def cross_node(master,worker,protocol,binary,server):
         w=with_credentials(wp,record,protocol)
         STAGE='cross-node shared traffic accumulation'
         lab.check(lab.usage(master,email)==0 and lab.usage(worker,email)==0,'fresh shared user counters nonzero')
-        fetch(master,binary,m,server,allowed=True)
+        trace=fetch(master,binary,m,server,allowed=True)
+        print('LAB origin wire step 1 '+json.dumps(trace,sort_keys=True),flush=True)
         size=len(lab.PAYLOAD)
         first=lab.await_usage(master,email,size)
         print('LAB measured bytes step 1: master='+str(first)+' worker='+str(lab.usage(worker,email))+' payload='+str(1*size),flush=True)
@@ -337,11 +354,13 @@ def cross_node(master,worker,protocol,binary,server):
                     full=lab.registration.snap(p.api,remote=(p is master))[1][row['id']]
                     print('LAB inbound '+label+' id='+str(row['id'])+' remote='+str(bool(full.get('nodeId')))+' up='+str(full.get('up'))+' down='+str(full.get('down')),flush=True)
         lab.check(first<size+16*1024,'local count exceeded expected traffic')
-        fetch(worker,binary,w,server,allowed=True)
+        trace=fetch(worker,binary,w,server,allowed=True)
+        print('LAB origin wire step 2 '+json.dumps(trace,sort_keys=True),flush=True)
         second=lab.await_usage(master,email,2*size)
         print('LAB measured bytes step 2: master='+str(second)+' worker='+str(lab.usage(worker,email))+' payload='+str(2*size),flush=True)
         lab.check(second<2*size+32*1024,'cross-node count exceeded expected traffic')
-        fetch(worker,binary,w,server,allowed=True)
+        trace=fetch(worker,binary,w,server,allowed=True)
+        print('LAB origin wire step 3 '+json.dumps(trace,sort_keys=True),flush=True)
         third=lab.await_usage(master,email,3*size)
         print('LAB measured bytes step 3: master='+str(third)+' worker='+str(lab.usage(worker,email))+' payload='+str(3*size),flush=True)
         lab.check(third<3*size+48*1024,'combined count exceeded expected traffic')
