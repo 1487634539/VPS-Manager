@@ -179,3 +179,5 @@ Debian 12/13 容器实际测试安装、暂存、CLI 切换/回滚、拒绝配�
 - [实机验收手册](docs/v1.0.0实机验收手册.md)，release-check-json 可生成含角色及预定义检查状态的 schema 2 本机报告；release-fleet-check 汇总 1～8 份近期报告并拒绝缺失项。报告无签名，外部证据及机器唯一性仍须独立验收。
 
 安装器收尾：本地/远程安装统一使用运维锁、严格检查固定版本目录和命令入口、拒绝同版本文件或来源漂移；暂存不导入新版代码、不覆盖现有 current。首次安装仅创建不存在的入口，残缺入口必须人工核验。同一 1.0.0 候选的不同提交不可覆盖安装，实机应选定最终固定提交后再安装。
+
+固定候选交付：新增 GitHub Actions `Isolated pinned remote installation and candidate bundle`，从当前不可变 commit 下载真实 codeload 归档，与 Git 树逐文件 SHA256 比较，在 Debian 12/13 隔离容器测试实际远程安装及旧 CLI 暂存权限兼容。仅全部通过后上传含源码归档、安装器、COMMIT、SHA256SUMS 与实际安装命令的验收候选 artifact；不是正式 Release，也不替代外部实机验收。使用前审核固定 commit、可信 CI 记录和摘要，禁止运行浮动 main 引导脚本。
