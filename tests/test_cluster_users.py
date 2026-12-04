@@ -157,6 +157,23 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaises(c.inv.InventoryError):
             c.reset_counters(data,'x')
 
+    def test_reset_restore_explicit_exhaustion(self):
+        data={'au':{'x':{'client':{'enable':False,'totalGB':100,'expiryTime':0},
+                         'usedTraffic':120,'inboundIds':[1]}},
+              'bu':{'x':{'client':{'enable':False},'inboundIds':[9]}},'master':('a',{1:{}},{})}
+        c.precheck(data,'x','reset-restore',{'enable':True},[1])
+        for expected in ({},{'enable':False},{'enable':True,'totalGB':0}):
+            with self.assertRaises(c.ClusterError):
+                c.precheck(data,'x','reset-restore',expected,[1])
+        data['au']['x']['usedTraffic']=99
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','reset-restore',{'enable':True},[1])
+        api=Mock()
+        verify=Mock()
+        c.mutations(api,data,'x','reset-restore',{'enable':True},[1],verify)
+        api.write.assert_called_once_with('reset','x',None)
+        verify.assert_called_once_with('reset-restore',{'enable':True},[1])
+
     def test_reset_delete_write_once(self):
         for op,target in [('reset',[1]),('delete',[])]:
             api=Mock()

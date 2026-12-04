@@ -411,6 +411,23 @@ def lifecycle(master,worker,local,one,selected,server):
     print('LIVE management pause preserves worker data plane and resume preserves configuration: passed',flush=True)
 
 
+def reset_restore_lifecycle(master,worker,local,one,selected,server):
+    global STAGE
+    STAGE='explicit depleted quota reset and restore'
+    before=synchronized(master,worker)
+    email='labmeter'
+    expected={'enable':True}
+    cluster.precheck(before,email,'reset-restore',expected,selected)
+    after=cluster.mutations(master.user,before,email,'reset-restore',expected,selected,
+        lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    pw=after['au'][email]['client']['password']
+    check(usage(master,email)==0 and usage(worker,email)==0,'restored quota counters nonzero')
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    print('LIVE explicit depleted quota reset restores access and fresh counters: passed',flush=True)
+
+
 def reset_delete_lifecycle(master,worker,local,one,selected,server):
     global STAGE
     STAGE='real shared reset preserves manual disable'
@@ -584,6 +601,7 @@ def exercise(master,worker,server):
     check(users.links(after['bu']['labglobal'])==[one],'worker authorization not restored')
     print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
     data_plane(master,worker,local,one,selected,after,server)
+    reset_restore_lifecycle(master,worker,local,one,selected,server)
     lifecycle(master,worker,local,one,selected,server)
     reset_delete_lifecycle(master,worker,local,one,selected,server)
     outage_lifecycle(master,worker,local,one,server)

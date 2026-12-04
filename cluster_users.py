@@ -21,7 +21,7 @@ import server_registry as registry
 ROOT=pathlib.Path('/var/backups/vps-manager/cluster-users')
 FIELDS=('email','subId','enable','totalGB','expiryTime','trafficReset','trafficResetDay','limitIp','limitHwid')
 MAX_USERS=20
-OPS=('add','edit','enable','disable','permissions','reset','delete')
+OPS=('add','edit','enable','disable','permissions','reset','reset-restore','delete')
 
 
 class ClusterError(Exception):
@@ -304,8 +304,8 @@ def verify_result(master,worker,before,email,op,expected,target,*,lab=False,atte
                     '原有认证信息变化。')
             require(all(record.get(k)==expected.get(k,old.get(k)) for k in daily.POLICY+('enable','limitIp','limitHwid','reset','resetDay','resetWeekday','resetMax')),
                     '用户策略回读不同。')
-        if op=='reset':
-            require(record.get('enable') is False,'重置意外启用了用户。')
+        if op in ('reset','reset-restore'):
+            require(record.get('enable') is (op=='reset-restore'),'重置后的启用状态与计划不同。')
             totals=[inv.integer(d.get('usedTraffic'))]
             totals.extend(inv.integer(r[email].get('usedTraffic')) for r in worker_records(after) if email in r)
             if any(totals):
@@ -325,19 +325,22 @@ def precheck(c,email,op,expected,target):
     require(op!='add' or (email not in c['au'] and all(email not in r for r in worker_records(c))
                           and len(c['au'])<MAX_USERS and all(len(r)<MAX_USERS for r in worker_records(c))),'账号已存在或用户数量超限。')
     require(op=='add' or email in c['au'],'用户不存在。')
-    if op in ('reset','delete'):
-        require(expected=={},'重置或删除不得附带策略变更。')
+    if op in ('reset','reset-restore','delete'):
+        require(expected==({'enable':True} if op=='reset-restore' else {}),'重置或删除不得附带其他策略变更。')
         d=c['au'][email]
         require(d['client'].get('enable') is False,'请先禁用用户并确认主从同步。')
         # Upstream resets may revive a quota-disabled account. Reject
         # exhausted or expired users rather than guess the disable reason.
-        if op=='reset':
+        if op in ('reset','reset-restore'):
             quota=inv.integer(d['client'].get('totalGB'))
             used=inv.integer(d.get('usedTraffic'))
             expiry=d['client'].get('expiryTime')
             require(type(expiry) is int and (expiry==0 or expiry>int(time.time()*1000)),
                     '到期或相对有效期用户暂不支持重置。')
-            require(quota==0 or used<quota,'配额耗尽用户可能被上游自动启用，暂不支持此操作。')
+            if op=='reset-restore':
+                require(quota>0 and used>=quota,'仅允许明确耗尽配额的用户执行重置并恢复。')
+            else:
+                require(quota==0 or used<quota,'配额耗尽用户可能被上游自动启用，请选择重置耗尽配额并恢复。')
             require(target==daily.links(d),'重置不得改变授权。')
             for records in worker_records(c):
                 if email in records:
@@ -373,8 +376,8 @@ def mutations(api,before,email,op,expected,target,verify):
             verify('permissions',{},sorted(prev-set(remove)))
         if add:
             api.write('attach',email,{'inboundIds':add})
-    elif op in ('reset','delete'):
-        api.write(op,email,None)
+    elif op in ('reset','reset-restore','delete'):
+        api.write('reset' if op=='reset-restore' else op,email,None)
     else:
         api.write('edit',email,expected)
     return verify(op,expected,target)
@@ -407,7 +410,7 @@ def execute(master,worker,before,email,op,expected,target):
         fresh=capture(master,worker)
         require(baseline(fresh)==baseline(before),'备份期间配置已变化。')
         precheck(fresh,email,op,expected,target)
-        if op=='reset':
+        if op in ('reset','reset-restore'):
             require(reset_counters(fresh,email)==reset_counters(before,email),'用户流量仍在变化，拒绝重置。')
         state={'phase':'pending','master':before['master'][0],'worker':before['worker'][0],
                'operation':op,'workers':[p['worker'][0] for p in peers(before)],'target_hash':hashlib.sha256(email.encode()).hexdigest(),
@@ -961,7 +964,7 @@ def cluster_users():
     master,worker=pair
     while True:
         before=capture(master,worker)
-        print('\n1. 用户列表\n2. 新增用户及授权\n3. 修改共享配额及有效期\n4. 启用/禁用\n5. 修改精确授权\n6. 查看用户主面板流量统计\n7. 导出统一订阅配置\n8. 重置已停用用户流量（测试）\n9. 删除已停用用户（测试）\n0. 返回')
+        print('\n1. 用户列表\n2. 新增用户及授权\n3. 修改共享配额及有效期\n4. 启用/禁用\n5. 修改精确授权\n6. 查看用户主面板流量统计\n7. 导出统一订阅配置\n8. 重置已停用用户流量（测试）\n9. 删除已停用用户（测试）\n10. 重置耗尽配额并恢复（测试）\n0. 返回')
         choice=input('请选择：').strip()
         if choice=='0':
             return
@@ -972,7 +975,7 @@ def cluster_users():
             from unified_profile import export_profile
             export_profile(master,worker,before)
             continue
-        if choice not in ('2','3','4','5','6','8','9'):
+        if choice not in ('2','3','4','5','6','8','9','10'):
             print('无效选项。')
             continue
         email=boot.name(input('用户标识：').strip())
@@ -1003,13 +1006,16 @@ def cluster_users():
                 require(option in ('1','2'),'无效选项。')
                 op='enable' if option=='1' else 'disable'
                 expected={'enable':option=='1'}
-            elif choice in ('8','9'):
-                op='reset' if choice=='8' else 'delete'
-                expected={}
+            elif choice in ('8','9','10'):
+                op={'8':'reset','9':'delete','10':'reset-restore'}[choice]
+                expected={'enable':True} if op=='reset-restore' else {}
                 if op=='delete':
                     target=[]
                 print('此操作不可通过自动回退恢复历史流量或账号。')
-                print('确认已停用用户且客户端已断开；重置保持禁用，删除移除两端账号。')
+                if op=='reset-restore':
+                    print('明确恢复已耗尽配额用户；即使此前由管理员手动禁用，也将重新启用。')
+                else:
+                    print('确认已停用用户且客户端已断开；普通重置保持禁用，删除移除全部受管账号。')
             else:
                 op='permissions'
                 expected={}

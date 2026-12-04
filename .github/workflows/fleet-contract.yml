@@ -5,6 +5,7 @@ on:
     branches: [main, dev/core-lifecycle]
     paths:
       - 'tests/fleet_contract_lab.py'
+      - 'tests/network_contract_lab.py'
       - 'tests/panel_contract_lab.py'
       - 'cluster_users.py'
       - 'node_registration.py'
@@ -21,3 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/fleet_contract_lab.py
+  network:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/network_contract_lab.py
