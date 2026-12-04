@@ -556,6 +556,165 @@ def drain(master,apis,before,peer,ids,*,lab=False):
     return c
 
 
+def node_metadata(master):
+    fields=('id','guid','name','remark','scheme','address','port','basePath','outboundTag',
+            'inboundSyncMode','enable','tlsVerifyMode','allowPrivateAddress')
+    return sorted([dict({k:r.get(k) for k in fields},inboundTags=sorted(r.get('inboundTags') or []))
+                   for r in inv.rows(master.get('nodes/list'))],key=lambda r:r['id'])
+
+
+def prepared_snapshot(master,apis,target_api,e):
+    # The old target endpoint is allowed to be unreachable. Do not trust a
+    # replacement GUID alone: prove the original full physical configuration,
+    # all other workers and the unchanged central projection independently.
+    require(daily.stable(reg.snap(master,remote=True))==e['before_master'],
+            '主面板配置已变化；禁止提交迁移。')
+    require(node_metadata(master)==e['node_metadata'],'登记节点配置已变化。')
+    expected=e['before_peers']
+    observed={}
+    for api in [*apis,target_api]:
+        snap=reg.snap(api)
+        guid=snap[0]
+        require(guid in expected and guid not in observed and daily.stable(snap)==expected[guid]['digest'],
+                '新端点或其他从机的实例/配置与迁移证据不同。')
+        observed[guid]=snap
+    require(set(observed)==set(expected) and registry.identity(target_api)==e['target'],
+            '全部从机身份未核验或新端点不是原实例。')
+    # Revalidate real client links and the exact selected projections even
+    # though the old endpoint is no longer directly reachable.
+    a=reg.snap(master,remote=True)
+    au=reg.validated_users(master,a)
+    peers=[]
+    for guid,x in expected.items():
+        b=observed[guid]
+        mapping={int(k):v for k,v in x['mapping'].items()}
+        bu=reg.validated_users(target_api if guid==e['target'] else find_api(apis,guid),b,allow_unattached=True)
+        require(cluster.mapping_for(a,b,x['node'],x['tags'])==mapping,'迁移前入站映射变化。')
+        cluster.validate_peer(a,b,au,bu,mapping)
+        peers.append({'worker':b,'bu':bu,'mapping':mapping,'node':x['node'],
+                      'tags':x['tags'],'node_address':x['address']})
+    peers.sort(key=lambda p:p['node'])
+    c=dict(peers[0],master=a,au=au,peers=peers)
+    require(daily.stable(a)==e['before_master'] and snapshot_map(c)==expected
+            and node_metadata(master)==e['node_metadata'],'迁移核验期间配置变化。')
+    return c
+
+
+def endpoint_prepare():
+    review=ready()
+    p,s,cfg,c,master,apis,old_reload,cs=review
+    peer=select_peer(c)
+    guid=peer['worker'][0]
+    require(all(reg.share_strategy(peer['worker'][1][i])[0]=='custom' for i in peer['mapping']),
+            '只支持数据面独立 custom 域名不变的管理端点迁移。')
+    metadata=node_metadata(master)
+    print('第一阶段保存全部面板配置并暂停集中写入/在线订阅；原管理地址可在之后失效。')
+    print('请自行完成新公网地址、DNS、HTTPS 证书及从机系统入口配置；本操作不修改这些系统设置。')
+    print('保留旧代理分享域名及用户认证；仅在新端点核验同一实例和完整配置后提交。')
+    if input('确认进入地址迁移维护？[YES]：').strip()!='YES':
+        return False
+    with center.locked(),drafts.lock():
+        fresh=ready()
+        require(fresh[1:3]==review[1:3] and cluster.baseline(fresh[3])==cluster.baseline(c)
+                and fresh[6:]==review[6:] and node_metadata(master)==metadata,
+                '确认期间受管状态变化。')
+        folder=reg.ROOT/s['master']
+        cert.private_dir(reg.ROOT)
+        cert.private_dir(folder)
+        backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in [master,*apis]]
+        require(cluster.baseline(online.capture(cfg))==cluster.baseline(c)
+                and node_metadata(master)==metadata,'备份期间配置变化。')
+        e={'schema':1,'operation':'endpoint-prepare','target':guid,'old_config':cfg,'new_config':cfg,
+           'old_state':s,'old_reload':old_reload,'old_center_state':cs,'backups':backups,
+           'before_master':daily.stable(c['master']),'before_peers':snapshot_map(c),
+           'node_metadata':metadata,'visible':visible_digest(cfg,c,ignore_group=True),
+           'new_scopes':transition.fleet_scopes(s)}
+        path=folder/('fleet-'+secrets.token_hex(12)+'.json')
+        boot.save_to(path,e,initial=True)
+        s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(e))
+        s.pop('fleet_proof_hash',None)
+        boot.save_to(transition.STATE,s)
+        try:
+            pause_services(dict(cs))
+            s['phase']='endpoint-prepared'
+            boot.save_to(transition.STATE,s)
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 已进入迁移维护，未执行面板节点写入。新端点就绪后使用提交命令；也可在旧地址完好时取消。')
+    return True
+
+
+def endpoint_prepared():
+    p=transition.local_plan()
+    s=transition.read_state(phases=('endpoint-prepared',))
+    e=read_evidence(s)
+    require(e['operation']=='endpoint-prepare' and center.load()==e['old_config']
+            and boot.private_json(reload.STATE)==e['old_reload'],'迁移准备状态变化。')
+    stopped()
+    return p,s,e
+
+
+def endpoint_commit(*,cancel=False):
+    # No write retry is allowed after leaving endpoint-prepared.
+    with center.locked(),drafts.lock():
+        p,s,e=endpoint_prepared()
+        cfg=e['old_config']
+        master=online.api_for(cfg['panels'][0])
+        others=[online.api_for(x) for x in cfg['panels'][1:] if x['guid']!=e['target']]
+        old_entry=next(x for x in cfg['panels'][1:] if x['guid']==e['target'])
+        if cancel:
+            old_api=online.api_for(old_entry)
+            before=online.capture(cfg)
+            require(daily.stable(before['master'])==e['before_master'] and snapshot_map(before)==e['before_peers']
+                    and node_metadata(master)==e['node_metadata'],'旧地址或原配置未恢复，不能取消。')
+            new=cfg
+            replacement=old_api
+        else:
+            replacement=inv.input_panel('迁移后的同一从面板 HTTPS 地址')
+            if replacement is None:
+                return False
+            region=(input('地区代码（默认 '+old_entry['region']+'）：').strip() or old_entry['region']).upper()
+            before=prepared_snapshot(master,others,replacement,e)
+            peer=next(x for x in before['peers'] if x['worker'][0]==e['target'])
+            new=endpoint_plan(cfg,peer,replacement,region)
+            require(new!=cfg,'连接配置没有变化；若原域名及Token未变，可取消维护并核验恢复。')
+            row=next(x for x in e['node_metadata'] if x['id']==peer['node'])
+            body=nodes.connection(replacement,row['name'],peer['tags'])
+            body.update(enable=True,remark=row.get('remark',''))
+            nodes.health_probe(nodes.probe(master,'nodes/test',replacement,row['name']))
+            direct=nodes.options(replacement.get('inbounds/options'),direct=True)
+            nodes.compare_options(direct,nodes.options(nodes.probe(master,'nodes/inbounds',replacement,row['name']),direct=False))
+        if input(('确认取消维护并恢复原服务？' if cancel else '确认提交新管理端点？')+'[YES]：').strip()!='YES':
+            return False
+        if cancel:
+            fresh=online.capture(cfg)
+            require(daily.stable(fresh['master'])==e['before_master'] and snapshot_map(fresh)==e['before_peers']
+                    and node_metadata(master)==e['node_metadata'],'取消前配置变化。')
+        else:
+            fresh=prepared_snapshot(master,others,replacement,e)
+        # A separate immutable confirmation record binds the exact replacement.
+        new_e=dict(e,operation='endpoint',new_config=new,preparation_hash=s['fleet_evidence_hash'])
+        path=reg.ROOT/s['master']/('fleet-'+secrets.token_hex(12)+'.json')
+        boot.save_to(path,new_e,initial=True)
+        s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(new_e))
+        s.pop('fleet_proof_hash',None)
+        boot.save_to(transition.STATE,s)
+        try:
+            after=fresh if cancel else endpoint_mutation(master,[*others,replacement],fresh,peer,body,new)
+            proof={'schema':1,'evidence_hash':s['fleet_evidence_hash'],
+                   'master':daily.stable(after['master']),'peers':snapshot_map(after)}
+            boot.save_to(path.with_suffix('.verified.json'),proof,initial=True)
+            s['fleet_proof_hash']=boot.digest(proof)
+            boot.save_to(transition.STATE,s)
+            finish(p,s,new_e,after)
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 管理端点维护完成；原用户、原订阅能力及代理地址保留。')
+    return True
+
+
 def access_plan(c,source,target,pairs,mode):
     require(mode in ('attach','switch') and source['node']!=target['node']
             and isinstance(pairs,dict) and bool(pairs)
@@ -910,10 +1069,10 @@ def upgrade():
 
 def audit():
     cert.root_required()
-    s=transition.read_state(phases=('ready','fleet-pending','fleet-failed','fleet-paused','upgrade-pending','upgrade-failed','pending','failed','verifying'))
+    s=transition.read_state(phases=('ready','fleet-pending','fleet-failed','fleet-paused','endpoint-prepared','upgrade-pending','upgrade-failed','pending','failed','verifying'))
     print('受管状态：'+s['phase'])
     if s['phase']!='ready':
-        print('[警告] 存在未确认变更；禁止继续写入。仅已保存写后证据时可恢复。')
+        print('[警告] 存在维护或未确认变更；禁止普通写入。按对应迁移/恢复命令处理。')
         return False
     cfg=center.load()
     failures=0

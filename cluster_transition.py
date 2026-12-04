@@ -605,7 +605,7 @@ def status():
     if not present():
         print('尚无本机主从迁移记录。')
         return
-    s=read_state(phases=('pending','verifying','ready','failed','fleet-pending','fleet-failed','fleet-paused','upgrade-pending','upgrade-failed'))
+    s=read_state(phases=('pending','verifying','ready','failed','fleet-pending','fleet-failed','fleet-paused','endpoint-prepared','upgrade-pending','upgrade-failed'))
     print('主从迁移状态：'+s['phase'])
     if s['phase']=='ready':
         topology()

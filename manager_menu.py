@@ -87,7 +87,7 @@ FLEET_GROUP=(
  ('首次接入从机','cluster-join'),('添加额外从机/独立测试面板','node-add-worker'),
  ('两阶段迁移用户授权','fleet-migrate-access'),
  ('停用及下架空闲入站','fleet-drain'),('扩大空闲同步范围（不支持无损缩减）','fleet-scope'),
- ('管理端点、Token 及地区变更','fleet-endpoint'),('修改管理名称','node-rename'),
+ ('管理端点、Token 及地区变更','fleet-endpoint'),('地址迁移：准备维护','fleet-endpoint-prepare'),('地址迁移：提交新端点','fleet-endpoint-commit'),('地址迁移：取消并核验旧端点','fleet-endpoint-cancel'),('修改管理名称','node-rename'),
  ('同步维护暂停/恢复','node-sync-control'),('不可逆空闲节点退役','node-decommission'),
  ('主从状态及恢复','cluster-join-status'),('恢复已确认变更后的服务','fleet-recover'),
  ('恢复首次接入服务','cluster-join-recover'),('迁移 v0.7 固定服务路径','fleet-upgrade'),

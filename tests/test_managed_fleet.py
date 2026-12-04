@@ -156,3 +156,26 @@ class FleetTests(unittest.TestCase):
             with self.assertRaises(t.cluster.ClusterError):
                 f.finish({},s,{'old_config':cfg,'new_config':cfg,'old_reload':{}},c)
             save.assert_not_called()
+
+    def test_prepared_endpoint_proves_same_identity_and_full_config(self):
+        _,_,c=sample()
+        master,other,target=Mock(),Mock(),Mock()
+        one,two=c['peers']
+        e={'before_master':t.daily.stable(c['master']),'before_peers':f.snapshot_map(c),
+           'target':two['worker'][0],'node_metadata':[]}
+        snaps={master:c['master'],other:one['worker'],target:two['worker']}
+        with patch.object(f.reg,'snap',side_effect=lambda a,**kw:snaps[a]),patch.object(f,'node_metadata',return_value=[]),patch.object(f.registry,'identity',side_effect=lambda a:snaps[a][0]),patch.object(f.reg,'validated_users',return_value={}),patch.object(f.cluster,'mapping_for',side_effect=lambda a,b,n,tags:next(x['mapping'] for x in c['peers'] if x['node']==n)),patch.object(f.cluster,'validate_peer'):
+            actual=f.prepared_snapshot(master,[other],target,e)
+            self.assertEqual(f.snapshot_map(actual),e['before_peers'])
+            two['worker'][1][1]['enable']=True
+            with self.assertRaises(t.cluster.ClusterError):
+                f.prepared_snapshot(master,[other],target,e)
+
+    def test_prepared_endpoint_rejects_missing_peer_before_write(self):
+        _,_,c=sample()
+        master,target=Mock(),Mock()
+        e={'before_master':t.daily.stable(c['master']),'before_peers':f.snapshot_map(c),
+           'target':c['peers'][1]['worker'][0],'node_metadata':[]}
+        with patch.object(f.reg,'snap',side_effect=[c['master'],c['peers'][1]['worker']]),patch.object(f,'node_metadata',return_value=[]):
+            with self.assertRaises(t.cluster.ClusterError):
+                f.prepared_snapshot(master,[],target,e)
