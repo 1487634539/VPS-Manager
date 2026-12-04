@@ -14,6 +14,8 @@ import tarfile
 import tempfile
 
 import bootstrap_client as boot
+import inbound_drafts as drafts
+import subscription_center as center
 import certificate as cert
 import panel_install as panel
 import ops_backup as backup
@@ -55,6 +57,7 @@ def release_files(path):
 def current_release():
     trusted_dir(ROOT);trusted_dir(RELEASES)
     require(CURRENT.is_symlink(),'current 不是已知版本链接。')
+    require(CURRENT.lstat().st_uid==0 and COMMAND.is_symlink() and COMMAND.lstat().st_uid==0,'版本链接所有者异常。')
     p=pathlib.Path(os.readlink(CURRENT))
     require(p.parent==RELEASES and re.fullmatch(VERSION,p.name),'当前版本链接异常。')
     trusted_dir(p)
@@ -186,7 +189,7 @@ def cli_probe(release):
 
 
 def switch():
-    with ops.locked():
+    with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         old=current_release()
         require(not os.path.lexists(STATE) or boot.private_json(STATE).get('phase') in ('verified','rolled-back'),
                 '上次更新尚未确认，禁止覆盖。')
@@ -208,7 +211,7 @@ def switch():
         print('[成功] CLI 已切换，固定服务未改动。');return True
 
 def rollback():
-    with ops.locked():
+    with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         rec=boot.private_json(STATE)
         require(rec.get('schema')==1 and rec.get('phase') in ('pending','verified')
                 and all(re.fullmatch(VERSION,rec[k]) for k in ('old','new')),'没有可核验更新记录。')

@@ -133,6 +133,43 @@ def stage_restore():
 def check_units(data):
     for k,v in units(data['script']).items(): managed.unit_exact(UNITDIR/k,v)
 
+def install_timer(old,new):
+    # Explicit pending/disabled state is written first; a partially created
+    # exact unit pair can be resumed only when no unknown content exists.
+    content=units(new['script'])
+    if os.path.lexists(STATE):
+        require(old['script']==new['script'],'旧定时器固定路径不同；需受控迁移。')
+        for k,v in content.items():
+            p=UNITDIR/k
+            if os.path.lexists(p):
+                st=p.lstat()
+                import stat
+                require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and p.read_text()==v,'已有运维单元内容异常。')
+            else:
+                require(not old['enabled'] and cert.call(['systemctl','show','-p','LoadState','--value',k])[1]=='not-found','已启用任务缺失或存在未知同名单元。')
+    else:
+        require(all(not os.path.lexists(UNITDIR/k) and cert.call(['systemctl','show','-p','LoadState','--value',k])[1]=='not-found' for k in content),'存在未知运维服务。')
+    boot.save_to(STATE,dict(new,enabled=False),initial=not os.path.lexists(STATE))
+    for k,v in content.items():
+        p=UNITDIR/k
+        if not os.path.lexists(p):
+            fd=os.open(p,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o644)
+            with os.fdopen(fd,'w') as out:
+                out.write(v);out.flush();os.fsync(out.fileno())
+            p.chmod(0o644)
+    backup.sync_dir(UNITDIR)
+    cert.ok(['systemd-analyze','verify',*(str(UNITDIR/k) for k in content)])
+    cert.ok(['systemctl','daemon-reload']);check_units(new)
+    boot.save_to(STATE,new)
+    try:
+        cert.ok(['systemctl','enable','--now',NAME+'.timer'])
+        require(cert.ok(['systemctl','is-active',NAME+'.timer'])=='active' and cert.ok(['systemctl','is-enabled',NAME+'.timer'])=='enabled','定时任务未启动或未启用。')
+    except BaseException:
+        boot.save_to(STATE,dict(new,enabled=False))
+        with contextlib.suppress(Exception): cert.ok(['systemctl','disable','--now',NAME+'.timer'])
+        raise
+
+
 def schedule():
     with locked():
         old=load()
@@ -143,25 +180,8 @@ def schedule():
         for k,label in [('cpu_pct','CPU百分比'),('memory_pct','内存百分比'),('disk_pct','磁盘百分比'),('cert_days','证书剩余天数')]:
             thresholds[k]=int(input(label+'告警阈值（默认'+str(old['thresholds'][k])+'）：').strip() or old['thresholds'][k])
         new=policy(dict(old,enabled=True,backup_hour=hour,keep=keep,thresholds=thresholds,script=str(SCRIPT)))
-        content=units(SCRIPT)
-        if os.path.lexists(STATE):
-            require(old['script']==str(SCRIPT),'旧定时器固定路径不同；需受控迁移。');check_units(old)
-        else:
-            require(all(not os.path.lexists(UNITDIR/k) and cert.call(['systemctl','show','-p','LoadState','--value',k])[1]=='not-found' for k in content),'存在未知运维服务。')
         if input('确认启用定时巡检和备份？[YES]：').strip()!='YES': return False
-        boot.save_to(STATE,dict(new,enabled=False),initial=not os.path.lexists(STATE))
-        if not os.path.lexists(UNITDIR/(NAME+'.service')):
-            for k,v in content.items():
-                with (UNITDIR/k).open('x') as out: out.write(v)
-                (UNITDIR/k).chmod(0o644)
-        cert.ok(['systemd-analyze','verify',*(str(UNITDIR/k) for k in content)])
-        cert.ok(['systemctl','daemon-reload']);check_units(new)
-        boot.save_to(STATE,new)
-        try:
-            cert.ok(['systemctl','enable','--now',NAME+'.timer'])
-            require(cert.ok(['systemctl','is-active',NAME+'.timer'])=='active','定时任务未启动。')
-        except BaseException:
-            boot.save_to(STATE,dict(new,enabled=False));raise
+        install_timer(old,new)
         print('[成功] 运维定时器已启用。');return True
 
 def disable():
@@ -178,7 +198,12 @@ def scheduled():
     with locked():
         data=load();require(os.path.lexists(STATE) and data['script']==str(SCRIPT),'任务状态与脚本版本不一致。')
         if not data['enabled']: print('[跳过] 运维任务已禁用。');return True
-        check_units(data);healthy=inspect_once()
+        check_units(data)
+        # A monitoring error must not suppress a due independent backup.
+        try: healthy=inspect_once()
+        except Exception:
+            healthy=False
+            print('[警告] 巡检未完成；仍按计划尝试备份，不输出原始凭据。')
         now=time.localtime();day=time.strftime('%Y-%m-%d',now)
         if due(data,day,now.tm_hour):
             backup_once(data['keep']);boot.save_to(STATE,dict(data,last_backup_day=day))
