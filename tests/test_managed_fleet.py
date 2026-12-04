@@ -69,6 +69,9 @@ class FleetTests(unittest.TestCase):
             f.scope_plan(c,peer,['tag1','tag2'])
         with self.assertRaises(t.cluster.ClusterError):
             f.scope_plan(c,peer,[])
+        peer['tags']=['tag1','tag2']
+        with self.assertRaises(t.cluster.ClusterError):
+            f.scope_plan(c,peer,['tag1'])
 
     def test_retained_detects_unrelated_peer_and_user_drift(self):
         _,_,c=sample()

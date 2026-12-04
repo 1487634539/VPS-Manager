@@ -42,10 +42,21 @@ def exercise(master,first,second,origin):
     peer=next(p for p in before['peers'] if p['node']==n1)
     lab.check(extra_id in peer['mapping'],'scope expansion missing')
     print('LIVE MANAGED custom idle scope expansion passed',flush=True)
-    before=fleet.scope_mutation(master.api,apis,before,peer,[t1],dict(body,inboundTags=[t1]),cfg,lab=True,clients=clients)
+    # The real v3.12.0 shrink trial retained the old central projection.
+    # Upstream unmanagedTagPredicate intentionally protects deselected tags.
+    # Refuse this operation before sending a write; don't delete the actual
+    # inbound or weaken the exact projection invariant.
+    old=lab.cluster.baseline(before)
+    try:
+        fleet.scope_mutation(master.api,apis,before,peer,[t1],dict(body,inboundTags=[t1]),cfg,lab=True,clients=clients)
+        raise RuntimeError('unsafe scope shrink accepted')
+    except lab.cluster.ClusterError:
+        pass
+    before=small.capture(master,[first,second])
+    lab.check(lab.cluster.baseline(before)==old,'refused scope shrink changed topology')
+    print('LIVE MANAGED unsafe selected shrink blocked before write',flush=True)
     peer=next(p for p in before['peers'] if p['node']==n1)
-    lab.check(extra_id not in peer['mapping'] and extra_id in peer['worker'][1],'scope shrink removed physical inbound')
-    print('LIVE MANAGED non-destructive scope shrink passed',flush=True)
+    body1=dict(body1,inboundTags=selected)
     # Real second admin token for the same instance, exact retained data plane.
     output=first.cli('setting','-getApiToken','-tokenName','fleet-rotation','-tokenScope','admin')
     tokens=[x.partition(':')[2].strip() for x in output.splitlines() if x.startswith('apiToken:')]
@@ -101,7 +112,7 @@ def exercise(master,first,second,origin):
     paused=lab.cluster.sync_mutation(master.api,apis,before,pause=True,node_id=n1,lab=True)
     before=lab.cluster.sync_mutation(master.api,apis,paused,pause=False,node_id=n1,lab=True)
     print('LIVE MANAGED targeted sync maintenance passed',flush=True)
-    # An unused third inbound (the unselected extra) is not touched.
+    # The extra idle inbound remains selected, disabled and unpublished.
 
 
 def main():

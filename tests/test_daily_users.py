@@ -18,7 +18,7 @@ class MenuTests(unittest.TestCase):
 
     def test_all_actions_reachable(self):
         import manager
-        names=[a for _,items in m.GROUPS for _,a in items]
+        names=[a for _,items in m.GROUPS for _,a in items]+[a for _,a in m.FLEET_GROUP]
         self.assertEqual(len(names),len(set(names)))
         self.assertEqual(set(names),set(manager.ACTIONS))
 

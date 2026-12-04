@@ -343,6 +343,7 @@ def idle(row):
 def scope_plan(c,peer,tags):
     require(isinstance(tags,list) and tags==sorted(set(tags)) and bool(tags)
             and tags!=sorted(peer['tags']),'范围必须明确、非空且有变化。')
+    require(set(peer['tags'])<set(tags),'v3.12.0 缩减 selected 会保留旧中央投影；禁止直接缩减。请先解除授权、停用并取消发布。')
     rows={r['tag']:(i,r) for i,r in peer['worker'][1].items()}
     require(set(tags)<=set(rows),'同步 tag 不存在。')
     for tag in set(tags)^set(peer['tags']):
@@ -456,7 +457,7 @@ def change_worker(operation):
         choices=sorted(r['tag'] for r in peer['worker'][1].values())
         for i,t in enumerate(choices,1):
             print(str(i)+' | '+t+(' [已同步]' if t in tags else ''))
-        tags=sorted(nodes.selection(input('调整后的完整同步范围（编号逗号分隔）：'),choices))
+        tags=sorted(nodes.selection(input('扩大后的完整同步范围（编号逗号分隔，保留全部原 tag）：'),choices))
         scope_plan(before,peer,tags)
         scopes[guid]=tags
     elif operation=='retire':
@@ -481,7 +482,7 @@ def change_worker(operation):
     body.update(enable=True,remark=row.get('remark',''))
     if operation!='endpoint':
         body.pop('apiToken')
-    print('操作：'+{'rename':'重命名','endpoint':'变更管理端点/地区','scope':'调整空闲同步范围','retire':'不可逆空闲从机退役','drain':'停用及取消发布空闲入站'}[operation])
+    print('操作：'+{'rename':'重命名','endpoint':'变更管理端点/地区','scope':'扩大空闲同步范围','retire':'不可逆空闲从机退役','drain':'停用及取消发布空闲入站'}[operation])
     print('备份全部受管面板，短暂停止独立订阅；不迁移实际 VPS 的 IP、证书、DNS 或系统服务，不自动改变已有用户权限。')
     expected='DECOMMISSION' if operation=='retire' else 'YES'
     if input('确认执行？[输入 '+expected+']：').strip()!=expected:
