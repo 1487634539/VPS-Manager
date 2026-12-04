@@ -502,7 +502,11 @@ def audit():
                     not call('show',NAME+'.service','--property=DropInPaths','--value'),
                     '单元路径或附加配置异常。')))
         check('服务与证书定时器状态',service_state)
-        if state['phase']=='verified' and is_active():
+        try:
+            running=is_active()
+        except Exception:
+            running=False
+        if state['phase']=='verified' and running:
             check('本机 HTTPS 与无效 Token 拒绝',lambda:tls_probe(cfg,attempts=1))
         else:
             checks.append(('本机 HTTPS 与无效 Token 拒绝','跳过','订阅中心未运行'))
