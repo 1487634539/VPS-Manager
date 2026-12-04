@@ -219,3 +219,24 @@ class Updates(unittest.TestCase):
             d=root/'stage';d.mkdir()
             with self.assertRaises(m.OpsError): u.extract_release(a,d,commit,[])
             self.assertFalse((root/'outside').exists())
+
+
+class ServiceMigration(unittest.TestCase):
+    def test_old_path_restricted(self):
+        import ops_services as s
+        self.assertEqual(s.path_version('/opt/vps-manager/releases/0.8.0/cert_reload.py','cert_reload.py'),'0.8.0')
+        for path in ('/tmp/cert_reload.py','/opt/vps-manager/releases/0.6.0/cert_reload.py','/opt/vps-manager/releases/0.8.0/other.py'):
+            with self.assertRaises(m.OpsError): s.path_version(path,'cert_reload.py')
+
+    def test_disabled_service_preserves_disabled_state_without_start(self):
+        import ops_services as s
+        item={'kind':'reload','state_path':'/tmp/fixture.json','new':{'phase':'disabled'},'trigger':'fixture.timer','on':False}
+        with patch.object(s.boot,'save_to') as save,patch.object(s,'expected') as expected,patch.object(s.cert,'ok') as command:
+            s.restart(item)
+            save.assert_called_once_with(pathlib.Path('/tmp/fixture.json'),{'phase':'disabled'})
+            expected.assert_called_once_with('fixture.timer',False)
+            command.assert_not_called()
+
+    def test_migration_pending_blocks_switch(self):
+        with patch.object(u.os.path,'lexists',return_value=True),patch.object(u.boot,'private_json',return_value={'phase':'failed'}):
+            with self.assertRaises(m.OpsError): u.migration_guard()

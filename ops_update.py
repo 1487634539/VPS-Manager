@@ -188,8 +188,15 @@ def cli_probe(release):
     require(p.returncode==0 and p.stdout.strip()==release.name,'已审核 CLI 导入或版本探测失败。')
 
 
+def migration_guard():
+    for path in (ops.ROOT/'fixed-service-migration.json',pathlib.Path('/etc/vps-manager/fleet-service-upgrade-0.9.0.json')):
+        if os.path.lexists(path):
+            require(boot.private_json(path).get('phase')=='verified','固定服务迁移未确认，禁止切换版本。')
+
+
 def switch():
     with ops.locked(),cert.locked(),center.locked(),drafts.lock():
+        migration_guard()
         old=current_release()
         require(not os.path.lexists(STATE) or boot.private_json(STATE).get('phase') in ('verified','rolled-back'),
                 '上次更新尚未确认，禁止覆盖。')
@@ -212,6 +219,7 @@ def switch():
 
 def rollback():
     with ops.locked(),cert.locked(),center.locked(),drafts.lock():
+        migration_guard()
         rec=boot.private_json(STATE)
         require(rec.get('schema')==1 and rec.get('phase') in ('pending','verified')
                 and all(re.fullmatch(VERSION,rec[k]) for k in ('old','new')),'没有可核验更新记录。')
