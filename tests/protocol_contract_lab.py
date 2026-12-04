@@ -19,17 +19,17 @@ import uuid
 
 import panel_contract_lab as lab
 
-MIHOMO_URL='https://github.com/MetaCubeX/mihomo/releases/download/v1.19.17/mihomo-linux-amd64-compatible-v1.19.17.gz'
-MIHOMO_SHA='960d48079d4e4a23e7aa35fbd1b7e523cff35000f15f40caf5d97a0bd5333cfb'
+MIHOMO_URL='https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-compatible-v1.19.34.gz'
+MIHOMO_SHA='2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06'
 PROTOCOLS=('vless','hysteria','tuic','trojan')
 STAGE='guard'
 
 
 @contextlib.contextmanager
-def process(args,env,cwd):
+def process(args,env,cwd,log=None):
     # No raw logs, configs or secrets in CI artifacts.
     with subprocess.Popen([str(x) for x in args],env=env,cwd=cwd,
-                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as p:
+                          stdout=log or subprocess.DEVNULL,stderr=subprocess.STDOUT) as p:
         try:
             yield p
         finally:
@@ -130,12 +130,12 @@ def fetch(p,binary,proxy,server,*,allowed):
         folder=pathlib.Path(tmp)
         listen=lab.port()
         config={'mixed-port':listen,'bind-address':'127.0.0.1','allow-lan':False,
-                'mode':'rule','log-level':'silent','ipv6':False,
+                'mode':'rule','log-level':'warning','ipv6':False,
                 'proxies':[proxy],'rules':['MATCH,LAB']}
         path=folder/'config.yaml'
         path.write_text(json.dumps(config))
         env=dict(p.env,DISABLE_EMBED_CA='true',SSL_CERT_FILE=str(p.folder/'fullchain.pem'))
-        with process([binary,'-d',folder,'-f',path],env,folder) as client:
+        with (folder/'client.log').open('w+b') as log, process([binary,'-d',folder,'-f',path],env,folder,log) as client:
             ready(client,listen)
             # Only retry positive reads with independent paths; never write APIs here.
             until=time.monotonic()+25 if allowed else time.monotonic()
@@ -160,6 +160,17 @@ def fetch(p,binary,proxy,server,*,allowed):
                 if good and token in server.seen:
                     return
                 if time.monotonic()>=until:
+                    # Emit only fixed diagnostic categories, never raw logs or secrets.
+                    log.flush()
+                    log.seek(0)
+                    data=log.read(1024*1024).decode(errors='replace').lower()
+                    p.log.flush()
+                    paneldata=(p.folder/'panel.log').read_bytes()[-1024*1024:].decode(errors='replace').lower()
+                    patterns=('reality','certificate','handshake','timeout','connection refused',
+                              'authentication','invalid user','relay','blocked','no route',
+                              'failed to start','failed to listen','failed to dial','eof')
+                    print('Mihomo diagnostic categories: '+','.join(x for x in patterns if x in data),flush=True)
+                    print('Panel diagnostic categories: '+','.join(x for x in patterns if x in paneldata),flush=True)
                     raise RuntimeError('authorized Mihomo request did not reach origin')
                 time.sleep(1)
 
