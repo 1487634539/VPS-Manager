@@ -148,3 +148,9 @@ TUIC 原测试重试可引入先前中断连接的额外流量；旧记录中 29
 新增本机和受管面板巡检、资源和证书/用户告警、私有历史、每小时巡检/每日备份、逐面板 SQLite 身份及完整性校验、备份清单和保留策略、隔离恢复演练。未执行任何实际 VPS 操作；远端只保存数据库，不是完整远端系统镜像。
 
 更新包必须提供固定 commit 与独立核验 SHA-256；已安装其他版本时安装脚本默认只暂存，固定服务需先迁移，之后显式激活。当前支持 v0.8→v0.9 受管主机固定路径迁移，旧从机及单机固定服务路径另行验收，不能强行切换。3X-UI 仍限定 v3.12.0，只提供兼容检查和已审查包暂存。集群备份是独立时间点，恢复副本不自动覆盖集群；受控数据库恢复仅限无受管业务状态的同一独立测试面板。详见 [v0.9.0 运维验收计划](docs/v0.9.0自动化运维验收计划.md)。
+
+### v0.9.0 候选验收记录
+
+- [440 项离线测试](https://github.com/1487634539/VPS-Manager/actions/runs/47331875231) 与 [真实运维合约](https://github.com/1487634539/VPS-Manager/actions/runs/47331875125) 在 2400b18c 通过。两台真实临时面板 API 资源/TLS/用户统计、两个独立 SQLite 下载、完整性清单、隔离副本及停止态 SQLite Backup API 事务恢复、重新启动并核对原身份与用户，均已通过。首次 WAL 文件替换方案被保护拒绝，最终不手工删除 sidecar，不再覆盖主文件。
+- d152a063 的 [四协议含三次 TUIC](https://github.com/1487634539/VPS-Manager/actions/runs/47331443282)、[部署](https://github.com/1487634539/VPS-Manager/actions/runs/47331443801)、[在线中心](https://github.com/1487634539/VPS-Manager/actions/runs/47331443351)、[三面板及网络](https://github.com/1487634539/VPS-Manager/actions/runs/47331443106) 通过。其余 [八面板](https://github.com/1487634539/VPS-Manager/actions/runs/47331443192)、[双面板](https://github.com/1487634539/VPS-Manager/actions/runs/47331443280)、[日/月](https://github.com/1487634539/VPS-Manager/actions/runs/47331443004) 以实际 Actions 状态为准；当前保持候选。
+- 真实运维合约只在临时非 root runner 验证两个独立面板及停止态恢复原语，未运行生产 systemd 恢复协调器、实际安装/激活/回滚、八面板备份、旧从机/单机服务迁移。3X-UI 最新 release 当时仍为 v3.12.0，本版不执行未知上游升级。多面板历史数据库不自动恢复，真实服务器未修改。
