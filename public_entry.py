@@ -9,6 +9,7 @@ import re
 import secrets
 import socket
 import ssl
+import sys
 
 import bootstrap_client as boot
 import certificate as cert
@@ -25,6 +26,7 @@ DIR=pathlib.Path('/etc/systemd/system')
 NAME='vps-manager-public-subscription'
 PORT=2096
 PROXY=pathlib.Path('/usr/lib/systemd/systemd-socket-proxyd')
+SCRIPT=pathlib.Path(__file__).resolve()
 
 
 class PublicError(Exception):
@@ -61,16 +63,20 @@ def interface_check(ip):
         raise PublicError('所选公网 IPv4 未配置于本机活动接口。')
 
 
-def units(ip):
+def units(ip,script=None):
     ip=public_ip(ip)
+    script=str(SCRIPT if script is None else script)
+    if not re.fullmatch(r'/opt/vps-manager/releases/[0-9]+\.[0-9]+\.[0-9]+/public_entry\.py',script):
+        raise PublicError('必须使用已安装的固定版本路径。')
     return {
         NAME+'.socket':('[Unit]\nDescription=VPS Manager public subscription socket\n'
-                        'After=network-online.target vps-manager-firewall.service\n'
-                        'Wants=network-online.target\nRequires=vps-manager-firewall.service\n'
+                        'DefaultDependencies=no\nAfter=network-online.target vps-manager-firewall.service x-ui.service\n'
+                        'Wants=network-online.target\nBefore=shutdown.target\nConflicts=shutdown.target\n'
                         '\n[Socket]\nListenStream='+ip+':2096\nAccept=no\n'
-                        'NoDelay=yes\nBacklog=64\n\n[Install]\nWantedBy=sockets.target\n'),
+                        'NoDelay=yes\nBacklog=64\nExecStartPre=/usr/bin/python3 '+script+' --check-ready\n'
+                        '\n[Install]\nWantedBy=multi-user.target\n'),
         NAME+'.service':('[Unit]\nDescription=VPS Manager subscription TLS passthrough\n'
-                         'After=x-ui.service\nRequires=x-ui.service\n\n[Service]\n'
+                         'After=x-ui.service\n\n[Service]\n'
                          'ExecStart='+str(PROXY)+' --connections-max=64 127.0.0.1:2096\n'
                          'DynamicUser=yes\nNoNewPrivileges=yes\nProtectSystem=strict\n'
                          'ProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n'
@@ -183,7 +189,7 @@ def stop_units():
 def publish(ip,context):
     plan=units(ip)
     record={'phase':'starting','ip':ip,'domain':context[0],
-            'units_hash':boot.digest(plan)}
+            'units_hash':boot.digest(plan),'script':str(SCRIPT)}
     boot.save_to(STATE,record,initial=True)
     try:
         for k,v in plan.items():
@@ -253,7 +259,7 @@ def public_status():
 def public_disable():
     cert.root_required()
     record=boot.private_json(STATE)
-    plan=units(record['ip'])
+    plan=units(record['ip'],record['script'])
     if record.get('units_hash')!=boot.digest(plan):
         raise PublicError('公网入口记录不一致。')
     if input('停止公网订阅入口？[YES]：').strip()!='YES':
@@ -280,3 +286,36 @@ def panel_access():
     print('本地执行 ssh -N -L 127.0.0.1:2053:127.0.0.1:2053 root@SERVER_IP（按实际 SSH 端口调整）。')
     print('本机 hosts 将面板证书域名临时解析到 127.0.0.1，浏览器使用 HTTPS 域名:2053 与私有路径。')
     print('公网管理需独立可信来源访问控制、真实源地址处理与凭据轮换；本版本不自动开放。')
+
+
+def check_ready():
+    """Socket ExecStartPre: read-only readiness checks, including at boot."""
+    cert.root_required()
+    record=boot.private_json(STATE)
+    if record.get('phase') not in ('starting','published') or record.get('script')!=str(SCRIPT):
+        raise PublicError('公网入口状态不允许启动。')
+    ip=public_ip(record['ip'])
+    if record.get('units_hash')!=boot.digest(units(ip)):
+        raise PublicError('入口记录与固定版本配置不同。')
+    check_firewall()
+    interface_check(ip)
+    panel.listeners_check()
+    if local_addresses()!=['127.0.0.1:2096']:
+        raise PublicError('本地订阅监听异常。')
+    domain,subid,expected,template=sub.verified_context()
+    if domain!=record['domain']:
+        raise PublicError('订阅域名变化。')
+    dns_check(domain,ip)
+    sub.verify_document(sub.fetch_yaml(domain,subid),expected,template)
+    probe_denied(domain,'127.0.0.1',subid)
+    print('[通过] 公网 socket 启动前检查完成。')
+
+
+if __name__=='__main__':
+    try:
+        if sys.argv[1:]!=['--check-ready']:
+            raise PublicError('无效参数。')
+        check_ready()
+    except Exception:
+        print('[失败] 公网入口启动前检查失败；未输出认证信息。',file=sys.stderr)
+        sys.exit(1)

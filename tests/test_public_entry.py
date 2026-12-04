@@ -5,6 +5,11 @@ import public_entry as p
 
 
 class PublicTests(unittest.TestCase):
+    def setUp(self):
+        import pathlib
+        self.script=patch.object(p,'SCRIPT',pathlib.Path('/opt/vps-manager/releases/0.1.11/public_entry.py'))
+        self.script.start()
+        self.addCleanup(self.script.stop)
     def test_ip(self):
         self.assertEqual(p.public_ip('1.1.1.1'),'1.1.1.1')
         for ip in ('127.0.0.1','10.0.0.1','::1','224.1.1.1','0.0.0.0','1.1.1.1:80'):
@@ -17,6 +22,10 @@ class PublicTests(unittest.TestCase):
         self.assertIn('127.0.0.1:2096',units[p.NAME+'.service'])
         self.assertNotIn('2053',str(units))
         self.assertIn('DynamicUser=yes',units[p.NAME+'.service'])
+        self.assertIn('ExecStartPre=',units[p.NAME+'.socket'])
+        self.assertIn('WantedBy=multi-user.target',units[p.NAME+'.socket'])
+        self.assertNotIn('Requires=x-ui.service',str(units))
+        self.assertNotIn('Requires=vps-manager-firewall.service',str(units))
 
     def test_dns_mismatch(self):
         with patch.object(p.socket,'getaddrinfo',return_value=[(2,1,6,'',('8.8.8.8',2096))]):
@@ -76,6 +85,19 @@ class PublicTests(unittest.TestCase):
                 p.publish('1.1.1.1',('example.com','x',{},{}))
             stop.assert_called_once()
             self.assertFalse(any(c.args[0][:2]==['systemctl','enable'] for c in cmd.call_args_list))
+
+    def test_boot_ready_disabled(self):
+        with patch.object(p.cert,'root_required'),patch.object(p.boot,'private_json',return_value={'phase':'disabled'}),patch.object(p,'check_firewall') as guard:
+            with self.assertRaises(p.PublicError):
+                p.check_ready()
+            guard.assert_not_called()
+
+    def test_boot_ready_wrong_digest(self):
+        record={'phase':'published','script':str(p.SCRIPT),'ip':'1.1.1.1','units_hash':'bad'}
+        with patch.object(p.cert,'root_required'),patch.object(p.boot,'private_json',return_value=record),patch.object(p,'check_firewall') as guard:
+            with self.assertRaises(p.PublicError):
+                p.check_ready()
+            guard.assert_not_called()
 
 
 if __name__=='__main__':
