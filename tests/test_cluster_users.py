@@ -58,6 +58,42 @@ class ClusterTests(unittest.TestCase):
             with self.assertRaises(c.ClusterError):
                 c.select_authorization(cdata,ask=lambda _:'999')
 
+    def test_reset_and_delete_require_safe_scope(self):
+        data={'au':{'x':{'client':{'enable':False,'totalGB':100,'expiryTime':0},
+                         'usedTraffic':50,'inboundIds':[1,2]}},
+              'bu':{'x':{'client':{'enable':False},'inboundIds':[9]}},
+              'master':('a',{1:{},2:{}},{})}
+        c.precheck(data,'x','reset',{},[1,2])
+        c.precheck(data,'x','delete',{},[])
+        for op,target in [('reset',[1]),('delete',[1])]:
+            with self.assertRaises(c.ClusterError):
+                c.precheck(data,'x',op,{},target)
+        data['au']['x']['usedTraffic']=100
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','reset',{},[1,2])
+        data['au']['x']['client']['enable']=True
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','delete',{},[])
+        data['au']['x']['client']['enable']=False
+        data['bu']['x']['inboundIds']=[]
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','delete',{},[])
+
+    def test_reset_delete_write_once(self):
+        for op,target in [('reset',[1]),('delete',[])]:
+            api=Mock()
+            verify=Mock()
+            c.mutations(api,{},'x',op,{},target,verify)
+            api.write.assert_called_once_with(op,'x',None)
+            verify.assert_called_once_with(op,{},target)
+
+    def test_delete_readback_both_sides(self):
+        before={}
+        with patch.object(c,'capture',side_effect=[{'au':{},'bu':{'x':{}}},{'au':{},'bu':{}}]), \
+             patch.object(c,'baseline',return_value='same'),patch.object(c.time,'sleep'):
+            result=c.verify_result(Mock(),Mock(),before,'x','delete',{},[],attempts=2)
+            self.assertEqual(result['bu'],{})
+
     def test_permission_retain_one(self):
         data={'au':{'x':{'inboundIds':[1],'client':{'password':'secret'}}},'bu':{},
               'master':('a',{1:{'enable':True,'protocol':'trojan'},2:{'enable':True,'protocol':'trojan'}},{})}

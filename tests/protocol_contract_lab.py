@@ -95,14 +95,14 @@ def fixture(p,protocol,decoy):
            'server':'127.0.0.1','port':dest_port,'udp':True}
     if protocol=='vless':
         proxy.update(uuid=actual['uuid'],flow=lab.boot.FLOW,tls=True,network='tcp',
-                     servername=lab.DOMAIN,**{'client-fingerprint':'chrome',
+                     servername=lab.DOMAIN,**{'client-fingerprint':'firefox',
                      'reality-opts':{'public-key':pair[1],'short-id':short}})
     else:
         proxy.update(sni=lab.DOMAIN,fingerprint=p.pin,**{'skip-cert-verify':False})
         if protocol=='hysteria':
             proxy.update(password=actual['auth'],alpn=['h3'])
         elif protocol=='tuic':
-            proxy.update(uuid=actual['uuid'],password=actual['password'],alpn=['h3'],
+            proxy.update(uuid=actual['uuid'],password=actual['password'],alpn=['h3'],**{'reduce-rtt':False},
                          **{'udp-relay-mode':'native','congestion-controller':'bbr'})
         else:
             proxy.update(password=actual['password'],alpn=['http/1.1'])
@@ -130,7 +130,7 @@ def fetch(p,binary,proxy,server,*,allowed):
         folder=pathlib.Path(tmp)
         listen=lab.port()
         config={'mixed-port':listen,'bind-address':'127.0.0.1','allow-lan':False,
-                'mode':'rule','log-level':'warning','ipv6':False,
+                'mode':'rule','log-level':'debug','ipv6':False,
                 'proxies':[proxy],'rules':['MATCH,LAB']}
         path=folder/'config.yaml'
         path.write_text(json.dumps(config))
@@ -168,7 +168,7 @@ def fetch(p,binary,proxy,server,*,allowed):
                     paneldata=(p.folder/'panel.log').read_bytes()[-1024*1024:].decode(errors='replace').lower()
                     patterns=('reality','certificate','handshake','timeout','connection refused',
                               'authentication','invalid user','relay','blocked','no route',
-                              'failed to start','failed to listen','failed to dial','eof')
+                              'failed to start','failed to listen','failed to dial','eof','socks','quic','relay unavailable','authentication failed','certificate verification','invalid connection','invalid reality','target sent incorrect','connection reset','deadline','dial tcp','connect error')
                     print('Mihomo diagnostic categories: '+','.join(x for x in patterns if x in data),flush=True)
                     print('Panel diagnostic categories: '+','.join(x for x in patterns if x in paneldata),flush=True)
                     raise RuntimeError('authorized Mihomo request did not reach origin')
@@ -179,7 +179,7 @@ def exercise(p,protocol,binary,server):
     global STAGE
     decoy=lab.port()
     args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),'-cert',p.folder/'fullchain.pem',
-          '-key',p.folder/'privkey.pem','-tls1_3','-alpn','h2,http/1.1','-www']
+          '-key',p.folder/'privkey.pem','-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519:P-256']
     with process(args,p.env,p.folder) as proc:
         ready(proc,decoy)
         STAGE='create protocol inbound and user'

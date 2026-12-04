@@ -406,6 +406,50 @@ def lifecycle(master,worker,local,one,selected,server):
     print('LIVE management pause preserves worker data plane and resume preserves configuration: passed',flush=True)
 
 
+def reset_delete_lifecycle(master,worker,local,one,selected,server):
+    global STAGE
+    STAGE='real shared reset preserves manual disable'
+    before=synchronized(master,worker)
+    email='labreset'
+    body=boot.payload(email,selected,['trojan'],1,0,'never',1)
+    def run(before,op,expected,target):
+        cluster.precheck(before,email,op,expected,target)
+        return cluster.mutations(master.user,before,email,op,expected,target,
+            lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    after=run(before,'add',body['client'],selected)
+    pw=body['client']['password']
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    after=run(synchronized(master,worker),'disable',{'enable':False},selected)
+    await_denied(master,local,pw,server)
+    await_denied(worker,one,pw,server)
+    after=run(after,'reset',{},selected)
+    # Give upstream heartbeat another chance to reintroduce stale counts.
+    time.sleep(12)
+    after=synchronized(master,worker)
+    check(usage(master,email)==0 and usage(worker,email)==0,'reset count reappeared')
+    trojan(master,local,pw,server,allowed=False)
+    trojan(worker,one,pw,server,allowed=False)
+    after=run(after,'enable',{'enable':True},selected)
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    print('LIVE shared reset preserves disabled state and fresh accounting: passed',flush=True)
+    STAGE='real full client deletion'
+    after=run(synchronized(master,worker),'disable',{'enable':False},selected)
+    await_denied(master,local,pw,server)
+    await_denied(worker,one,pw,server)
+    after=run(after,'delete',{},[])
+    check(email not in after['au'] and email not in after['bu'],'deleted user remains')
+    trojan(master,local,pw,server,allowed=False)
+    trojan(worker,one,pw,server,allowed=False)
+    control=after['au']['labglobal']['client']['password']
+    trojan(master,local,control,server,allowed=True)
+    trojan(worker,one,control,server,allowed=True)
+    print('LIVE complete cross-node client deletion and denial: passed',flush=True)
+
+
 def exercise(master,worker,server):
     global STAGE
     STAGE='create two disabled worker inbounds'
@@ -509,6 +553,7 @@ def exercise(master,worker,server):
     print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
     data_plane(master,worker,local,one,selected,after,server)
     lifecycle(master,worker,local,one,selected,server)
+    reset_delete_lifecycle(master,worker,local,one,selected,server)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)
     master.request('nodes/setEnable/'+str(ident),{'enable':False})
