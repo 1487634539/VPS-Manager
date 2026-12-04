@@ -37,7 +37,7 @@ GROUPS=(
  ('备份管理',(
   ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
  ('工具设置及高级诊断',(
-  ('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('角色与 API 模式','setup'),('部署预检','preflight'),
+  ('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('独立测试面板同版本维修','ops-panel-repair'),('同版本面板程序包回滚','ops-panel-rollback'),('角色与 API 模式','setup'),('部署预检','preflight'),
   ('系统初始化','system-init'),('API 只读检查','api-check'),
   ('3X-UI 安装','panel-install'),('3X-UI 状态','panel-status'),
   ('独立创建部署计划','deploy-plan')))

@@ -247,3 +247,23 @@ class ServiceMigration(unittest.TestCase):
     def test_migration_pending_blocks_switch(self):
         with patch.object(u.os.path,'lexists',return_value=True),patch.object(u.boot,'private_json',return_value={'phase':'failed'}):
             with self.assertRaises(m.OpsError): u.migration_guard()
+
+
+class PanelMaintenance(unittest.TestCase):
+    def test_wrong_package_blocks_before_rename(self):
+        import ops_panel_maintenance as p
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);main=root/'main';stage=root/'stage';hold=root/'hold'
+            for d in (main,stage):
+                (d/'bin').mkdir(parents=True)
+                for name in ('x-ui','bin/xray-linux-amd64'):
+                    q=d/name;q.write_text(d.name);q.chmod(0o700)
+            hold.mkdir()
+            a=p.fingerprints(main,'amd64');b=p.fingerprints(stage,'amd64')
+            with self.assertRaises(m.OpsError):
+                p.exchange_stopped(main,stage,hold,a,a,'amd64')
+            self.assertTrue(main.exists() and stage.exists() and not (hold/'old').exists())
+            p.exchange_stopped(main,stage,hold,a,b,'amd64')
+            self.assertEqual(p.fingerprints(main,'amd64'),b)
+            p.rollback_stopped(main,hold,a,b,'amd64')
+            self.assertEqual(p.fingerprints(main,'amd64'),a)
