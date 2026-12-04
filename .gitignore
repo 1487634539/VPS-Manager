@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.env
+*.env
+!*.example.env
+config.json
+secrets.json
+*.db
+*.db-*
+*.pem
+*.key
+*.tar.gz
+*.zip
+backups/

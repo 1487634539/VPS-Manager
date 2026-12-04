@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+[[ $EUID == 0 ]] || { echo '请使用 root 执行安装。'; exit 1; }
+for c in python3 install tar mktemp; do command -v "$c" >/dev/null || { echo "缺少依赖：$c，请先安装。"; exit 1; }; done
+# 本地仓库安装；远程引导必须明确提供仓库及不可变 commit。
+work=''; trap '[[ -z "$work" ]] || rm -rf -- "$work"' EXIT
+if [[ ${1:-} == --remote ]]; then
+  repo=${2:-}; rev=${3:-}; sha=${4:-}
+  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $rev =~ ^[a-f0-9]{40}$ && $sha =~ ^[a-f0-9]{64}$ ]] || { echo '用法：install.sh --remote OWNER/REPO 40位commit 64位归档SHA256'; exit 1; }
+  command -v curl >/dev/null; command -v sha256sum >/dev/null
+  work=$(mktemp -d)
+  curl --proto '=https' --tlsv1.2 -fLsS --max-time 180 "https://codeload.github.com/$repo/tar.gz/$rev" -o "$work/source.tar.gz"
+  printf '%s  %s\n' "$sha" "$work/source.tar.gz" | sha256sum -c -
+  mkdir "$work/src"; tar -xzf "$work/source.tar.gz" --strip-components=1 -C "$work/src" --no-same-owner --no-same-permissions
+  src=$work/src
+else
+  [[ $# == 0 ]] || { echo '未知参数'; exit 1; }
+  src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+fi
+[[ -f $src/VERSION && -f $src/manager.py ]] || { echo '源文件缺失'; exit 1; }
+version=$(cat "$src/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+python3 -m py_compile "$src/manager.py"
+install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases
+install -d -m 0700 /etc/vps-manager /var/backups/vps-manager
+release="/opt/vps-manager/releases/$version"
+if [[ -e $release ]]; then
+  cmp -s "$src/manager.py" "$release/manager.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
+else
+  stage=$(mktemp -d /opt/vps-manager/releases/.stage.XXXXXX)
+  chmod 0755 "$stage"
+  install -m 0755 "$src/manager.py" "$stage/manager.py"
+  install -m 0644 "$src/VERSION" "$stage/VERSION"
+  mv -T "$stage" "$release"
+fi
+if [[ -e /usr/local/bin/vps-manager || -L /usr/local/bin/vps-manager ]]; then
+  [[ $(readlink /usr/local/bin/vps-manager || :) == /opt/vps-manager/current/manager.py ]] || { echo '命令名已被其他程序使用，停止。'; exit 1; }
+fi
+ln -sfn "$release" /opt/vps-manager/.current.new
+mv -Tf /opt/vps-manager/.current.new /opt/vps-manager/current
+ln -sfn /opt/vps-manager/current/manager.py /usr/local/bin/vps-manager
+echo "[成功] VPS-Manager $version 已安装。运行 vps-manager 打开菜单。"
+echo '此次安装未修改 3X-UI、SSH、防火墙或 DNS。'

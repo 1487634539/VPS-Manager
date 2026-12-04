@@ -1,0 +1,70 @@
+# VPS-Manager
+
+中文 VPS 集中管理与自动化部署工具。当前为 **v0.1.0 开发预览版**，目标是先安全接入已有服务器；不是四协议一键部署的正式版本。
+
+## 当前可以使用
+
+- 统一中文菜单；主服务器、从服务器、已有服务器三种角色的本地配置记录。
+- 全自动/半自动偏好，Cloudflare 和 3X-UI 分别可选择自动或手动；此版本不会自动执行完整部署。
+- Linux 环境、端口、服务和 BBR 检查（只读）。
+- Cloudflare DNS 新增：预览、显式确认、回读；同名冲突拒绝覆盖，不执行删除。
+- 3X-UI v3.12.0 API 只读入站及节点列表；手动模式输出操作指引。
+- SQLite 在线快照及配置归档，备份权限 0600，未加密。无自动恢复功能。
+
+尚未实现：系统初始化、3X-UI 安装及配置写入、证书申请、主从接入、用户写入、全局流量验证、Provider 服务、反向代理、安全加固、自动更新、自动恢复、监控。详见 [架构设计](docs/总体架构.md)。
+
+## 快速开始
+
+要求：Debian 12/13 为目标系统（尚未实机验证），root，Bash、Python 3、curl、CA 证书、tar、coreutils。缺依赖时先安装相应系统包。安装工具不会安装或升级 3X-UI，不会变更 SSH、防火墙、DNS 或代理服务。
+
+取得经过审查的完整 40 位 commit ID，下载该 commit 的 codeload tar.gz，计算 SHA256，并从可信渠道保存这个值。将以下变量替换为实际值。不要使用不可信的 hash，也不要将 Token 放到命令行中。
+
+~~~bash
+REPO='1487634539/VPS-Manager'
+REV='YOUR_40_HEX_COMMIT'
+SHA='YOUR_64_HEX_ARCHIVE_SHA256'
+curl -fsSL "https://raw.githubusercontent.com/$REPO/$REV/install.sh" -o /tmp/vps-manager-install.sh
+bash /tmp/vps-manager-install.sh --remote "$REPO" "$REV" "$SHA"
+~~~
+
+SHA 校验的是整个源码归档，并非 install.sh 自身；引导脚本仍需来自可信仓库及 commit。公开仓库远程下载无需 GitHub Token。当前引导器仅支持公开仓库；私有仓库需先通过有权限的方式获取源码，执行本地安装。没有 GitHub 网络时可在已解压的源码目录运行 bash install.sh。
+
+安装后：
+
+~~~bash
+vps-manager version
+vps-manager
+vps-manager status
+vps-manager setup
+vps-manager backup
+~~~
+
+预期：版本 0.1.0；菜单提供配置、检查、DNS、API 只读检查、备份五项。安装过程不会主动执行这些操作。
+
+## 首次接入已有 VPS
+
+1. 先执行 vps-manager status，无需改配置。
+2. 选择菜单 1，角色选 3（已有服务器待接入）。全自动选 1；半自动选 2 后分别设置两类 API。自动 3X-UI 模式要求现有面板 HTTPS 地址（含 base path）。未安装面板时先选择手动。
+3. 选择菜单 5，对标准 SQLite 部署备份；备份后请加密复制到独立存储。
+4. 选择菜单 4，按需输入面板 API Token。只显示入站及节点有限字段，不会显示 UUID、私钥、密码、原始 API 响应。手动模式按照指引检查。
+5. 菜单 3 仅在确实需要新增 DNS 记录时使用；已有 VPS 域名不必重新创建。Cloudflare Token 仅授予指定 zone 的 DNS Edit、Zone Read。
+
+Token 通过隐藏输入读取，仅在进程内存中使用，不写文件；面板 base path 写入权限 0600 的本机配置。不要把任何凭据发到聊天或提交仓库。备份含敏感内容，不要公开。
+
+## 文件位置
+
+| 位置 | 用途 |
+|---|---|
+| /opt/vps-manager/releases/ | 按版本安装代码 |
+| /opt/vps-manager/current | 当前程序软链接 |
+| /usr/local/bin/vps-manager | 菜单入口 |
+| /etc/vps-manager/config.json | 本机私有配置 |
+| /var/backups/vps-manager/ | 本机配置备份 |
+
+安装同版本时只接受一致代码；新版本需显式安装，不升级 Xray 或 3X-UI。当前没有自动卸载/回滚命令；工具版本可由管理员核对后切换软链接。不要将代码更新等同于业务配置恢复。
+
+## 测试与授权
+
+运行 python3 -m unittest discover -s tests -v 和 bash -n install.sh。当前只有离线测试，未在真实 VPS、Cloudflare 或 3X-UI 上执行。
+
+开源许可证由仓库所有者选择后补充；在决定前不要将本项目宣称为已经采用某一开源许可证。上游组件保留各自许可证。

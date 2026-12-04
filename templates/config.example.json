@@ -1,0 +1,7 @@
+{
+  "role": "existing",
+  "cloudflare_mode": "manual",
+  "xui_mode": "manual",
+  "zone": "example.com",
+  "panel_url": ""
+}
