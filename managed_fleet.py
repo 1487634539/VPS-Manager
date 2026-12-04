@@ -81,6 +81,9 @@ def ready():
     transition.user_guard(master,apis)
     old_reload=transition.reload_ready()
     cs=center.state_for(cfg)
+    require(center.cert_digest(center.folder_for(cfg,cs),cfg['domain'])==cs['cert_digest'],
+            '订阅证书待重载，请先完成证书检查。')
+    center.tls_probe(cfg)
     account_bindings(cfg,c)
     require(transition.local_binding(p,c)==s['binding'],'本机入站基线变化。')
     check_journals(c)
@@ -121,9 +124,28 @@ def add_plan(cfg,c,master,worker,name,region,tags,*,existing=False):
         require(set(plan['imported'])==set(plan['worker'][2]),'已有从机用户并非全部处于明确同步范围。')
         require(all(reg.share_strategy(r)[0]=='custom' for r in plan['worker'][1].values()
                     if r['tag'] in tags),'已有从机迁移要求自定义分享域名，禁止隐式更改客户端地址。')
+        require(not set(plan['imported'])&set(cfg['accounts']),
+                '导入账号与已签发或失效的订阅账号标识冲突；先显式吊销旧能力。')
     entry=transition.worker_panel(worker,region,plan['worker'][0])
     new=online.validate(dict(cfg,panels=cfg['panels']+[entry]))
     return plan,new
+
+
+def verify_addition(before,after,plan,tags):
+    verify_retained(before,after,allow_master_extra=True)
+    target=plan['worker'][0]
+    matches=[x for x in after['peers'] if x['worker'][0]==target]
+    require(len(matches)==1 and daily.stable(matches[0]['worker'])==daily.stable(plan['worker'])
+            and sorted(matches[0]['tags'])==tags,'新从机读回变化。')
+    require(set(after['master'][2])-set(before['master'][2])==set(plan['imported']),'导入用户集合不同。')
+    require(set(after['master'][1])-set(before['master'][1])==set(matches[0]['mapping'].values()),
+            '新增远程入站范围不同。')
+    for email,record in plan['imported'].items():
+        user=after['au'][email]
+        require(boot.client_digest(user['client'])==record['hash']
+                and daily.links(user)==sorted(matches[0]['mapping'][i] for i in record['ids']),
+                '导入账号认证、策略或授权变化。')
+    return True
 
 
 def verify_retained(before,after,*,changed_guid=None,allow_master_extra=False):
@@ -185,6 +207,10 @@ def pause_services(cs):
 
 def finish(p,s,e,after):
     new=online.validate(e['new_config'])
+    require(new['accounts']==e['old_config']['accounts'] and all(new[k]==e['old_config'][k] for k in ('schema','domain','port','bind'))
+            and new['panels'][0]==e['old_config']['panels'][0],
+            '受管变更不得修改已有订阅能力、入口或主机身份。')
+    require(boot.private_json(reload.STATE)==e['old_reload'],'重载状态已变化。')
     account_bindings(new,after)
     # Every prior online capability must retain its exact authorized nodes
     # unless a region regroup was explicitly chosen.
@@ -269,13 +295,23 @@ def transact(review,operation,target,new,new_scopes,apply,*,registration=None,ex
             path=folder/('fleet-'+secrets.token_hex(12)+'.json')
             boot.save_to(path,evidence,initial=True)
             s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(evidence))
+            s.pop('fleet_proof_hash',None)
             boot.save_to(transition.STATE,s)
         try:
             pause_services(dict(cs))
             check=online.capture(cfg)
             require(daily.stable(check['master'])==evidence['before_master'] and snapshot_map(check)==evidence['before_peers'],
                     '停止服务期间拓扑变化；不发送写入。')
-            after=apply(evidence)
+            if operation=='add':
+                # Registration owns the draft lock itself.
+                after=apply(evidence)
+            else:
+                with drafts.lock():
+                    require(transition.read_state(phases=('fleet-pending',))==s,'变更记录变化。')
+                    check=online.capture(cfg)
+                    require(daily.stable(check['master'])==evidence['before_master'] and snapshot_map(check)==evidence['before_peers'],
+                            '写入锁取得后拓扑变化。')
+                    after=apply(evidence)
             # Immutable post-write proof, persisted before any service change.
             proof={'schema':1,'evidence_hash':s['fleet_evidence_hash'],
                    'master':daily.stable(after['master']),'peers':snapshot_map(after)}
@@ -323,15 +359,7 @@ def add_worker():
         return
     def apply(e):
         reg.execute(master,worker,name,tags,plan,existing_apis=apis,transition='fleet')
-        def verify(after):
-            verify_retained(before,after,allow_master_extra=True)
-            matches=[x for x in after['peers'] if x['worker'][0]==target]
-            require(len(matches)==1 and daily.stable(matches[0]['worker'])==daily.stable(plan['worker'])
-                    and sorted(matches[0]['tags'])==tags,'新从机读回变化。')
-            require(set(after['master'][2])-set(before['master'][2])==set(plan['imported']),'导入用户集合不同。')
-            require(set(after['master'][1])-set(before['master'][1])==set(matches[0]['mapping'].values()),
-                    '新增远程入站范围不同。')
-        return readback(new,verify)
+        return readback(new,lambda after:verify_addition(before,after,plan,tags))
     return transact(review,'add',target,new,scopes,apply,registration=plan,extra={'name':name,'tags':tags})
 
 
@@ -671,6 +699,7 @@ def sync_control():
         path=folder/('fleet-'+secrets.token_hex(12)+'.json')
         boot.save_to(path,e,initial=True)
         s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(e))
+        s.pop('fleet_proof_hash',None)
         boot.save_to(transition.STATE,s)
         try:
             pause_services(dict(cs))
@@ -737,6 +766,7 @@ def recover():
                 '没有已确认写后证据；禁止重发变更请求。')
         new=e['new_config']
         require(center.load() in (e['old_config'],new),'订阅配置发生额外变化。')
+        require(boot.private_json(reload.STATE)==e['old_reload'],'重载记录不再匹配原证据。')
         def evidence():
             c=online.capture(new)
             require(daily.stable(c['master'])==proof['master'] and snapshot_map(c)==proof['peers'],

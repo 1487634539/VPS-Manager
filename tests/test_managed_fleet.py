@@ -129,3 +129,30 @@ class FleetTests(unittest.TestCase):
         c['master'][1][101].update(enable=True,excludeFromSub=False,protocol='trojan')
         with self.assertRaises(t.cluster.ClusterError):
             f.access_plan(c,*c['peers'],{100:101},'attach')
+
+    def test_addition_refuses_unexpected_import_and_preserves_peer(self):
+        _,_,old=sample(1)
+        _,_,after=sample(2)
+        peer=after['peers'][1]
+        plan={'worker':peer['worker'],'imported':{}}
+        self.assertTrue(f.verify_addition(old,after,plan,peer['tags']))
+        after['master'][2]['unexpected']={}
+        with self.assertRaises(t.cluster.ClusterError):
+            f.verify_addition(old,after,plan,peer['tags'])
+
+    def test_fleet_finish_rejects_token_change_before_service_write(self):
+        s,cfg,c=sample()
+        new=copy.deepcopy(cfg)
+        new['accounts']={'u':{'token_hash':'changed'}}
+        with patch.object(f.online,'validate',return_value=new),patch.object(f.center,'save_config') as save:
+            with self.assertRaises(t.cluster.ClusterError):
+                f.finish({},s,{'old_config':cfg,'new_config':new},c)
+            save.assert_not_called()
+
+    def test_fleet_finish_rejects_reload_drift_before_write(self):
+        s,cfg,c=sample()
+        cfg.update(schema=1,domain='example.com',port=2443,bind='127.0.0.1')
+        with patch.object(f.online,'validate',return_value=cfg),patch.object(f.boot,'private_json',return_value={'changed':True}),patch.object(f.center,'save_config') as save:
+            with self.assertRaises(t.cluster.ClusterError):
+                f.finish({},s,{'old_config':cfg,'new_config':cfg,'old_reload':{}},c)
+            save.assert_not_called()

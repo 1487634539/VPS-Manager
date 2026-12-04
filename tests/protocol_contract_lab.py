@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import gzip
+import sqlite3
 import http.client
 import json
 import os
@@ -211,6 +212,24 @@ def fetch(p,binary,proxy,server,*,allowed):
                 time.sleep(1)
 
 
+def accounting_diagnostic(master,worker,email):
+    # Read-only SQLite diagnostics on disposable lab DBs. No identifiers,
+    # tokens, settings, user records or secret values are printed.
+    for label,p in (('master',master),('worker',worker)):
+        try:
+            with contextlib.closing(sqlite3.connect((p.db/'x-ui.db').as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+                for table in ('client_traffics','node_client_traffics','tuic_traffic_receipts','xray_traffic_receipts'):
+                    cols={r[1] for r in db.execute('PRAGMA table_info('+table+')')}
+                    fields=[k for k in ('inbound_id','node_id','up','down','all_time') if k in cols]
+                    if 'email' in cols and fields:
+                        rows=db.execute('SELECT '+','.join(fields)+' FROM '+table+' WHERE email=?',(email,)).fetchall()
+                        print('LAB accounting rows '+label+' '+table+' '+str(fields)+' '+str(rows),flush=True)
+                    elif cols:
+                        print('LAB accounting table '+label+' '+table+' count='+str(db.execute('SELECT count(*) FROM '+table).fetchone()[0]),flush=True)
+        except (OSError,sqlite3.Error):
+            print('LAB accounting database read unavailable '+label,flush=True)
+
+
 def exercise(p,protocol,binary,server):
     global STAGE
     decoy=lab.port()
@@ -308,6 +327,7 @@ def cross_node(master,worker,protocol,binary,server):
         first=lab.await_usage(master,email,size)
         print('LAB measured bytes step 1: master='+str(first)+' worker='+str(lab.usage(worker,email))+' payload='+str(1*size),flush=True)
         if first>=size+16*1024:
+            accounting_diagnostic(master,worker,email)
             # Observe the native per-inbound and per-client breakdown without
             # changing traffic, retrying the bulk request or loosening limits.
             for label,p in (('master',master),('worker',worker)):

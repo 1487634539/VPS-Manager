@@ -6,8 +6,10 @@ import pathlib
 import re
 import sys
 import tempfile
+import threading
 
 import panel_contract_lab as lab
+import worker_entry as relay
 import fleet_contract_lab as small
 import deployment_contract_lab as deploy
 import managed_fleet as fleet
@@ -25,10 +27,21 @@ def exercise(master,first,second,origin):
     spare_id,t2=deploy.custom_inbound(second,'Lifecycle-Spare')
     n1,body1=small.add_worker(master,first,t1,'life-first',custom=True)
     old=small.capture(master,[first])
+    # Import a non-conflicting existing account without changing its source
+    # credentials, quota, native subscription ID or custom address.
+    second.request('inbounds/setEnable/'+str(spare_id),{'enable':True})
+    lab.create(second,'existing-edge',spare_id)
+    deploy.wizard.publish_inbound(second.api,lab.registration.snap(second.api),spare_id)
+    imported=lab.registration.prepare(master.api,second.api,[t2],existing=old,migrate_custom=True)
     n2,body2=small.add_worker(master,second,t2,'life-second',existing=old,custom=True)
     apis=[first.api,second.api]
     clients=[master.api,*apis]
     before=small.capture(master,[first,second])
+    fleet.verify_addition(old,before,imported,[t2])
+    pw=before['au']['existing-edge']['client']['password']
+    lab.trojan(second,spare_id,pw,origin,allowed=True)
+    lab.trojan(master,local,pw,origin,allowed=False)
+    print('LIVE MANAGED existing custom worker import, original credential and isolated authorization passed',flush=True)
     cfg={'schema':1,'domain':lab.DOMAIN,'port':lab.port(),'bind':'127.0.0.1','accounts':{},
          'panels':[deploy.cfg_entry(master,'JP',True),deploy.cfg_entry(first,'US-LA',False),deploy.cfg_entry(second,'DE',False)]}
     cfg,token=online.issue(cfg,'lifecycle-owner',online.capture(cfg,apis=clients,lab=True))
@@ -61,16 +74,35 @@ def exercise(master,first,second,origin):
     output=first.cli('setting','-getApiToken','-tokenName','fleet-rotation','-tokenScope','admin')
     tokens=[x.partition(':')[2].strip() for x in output.splitlines() if x.startswith('apiToken:')]
     lab.check(len(tokens)==1 and re.fullmatch(r'[A-Za-z0-9_.~-]{20,512}',tokens[0]),'token creation failed')
-    replacement=lab.inv.ReadAPI(cfg['panels'][1]['url'],tokens[0],True)
+    with relay.Relay(('127.0.0.2',0),'127.0.0.1',('127.0.0.1',first.port)) as proxy:
+        thread=threading.Thread(target=proxy.serve_forever,daemon=True)
+        thread.start()
+        try:
+            url='https://'+lab.DOMAIN+':'+str(proxy.server_address[1])+'/'+first.path
+            replacement=lab.inv.ReadAPI(url,tokens[0],True)
+            replacement.context=first.api.context
+            replacement.dial_host='127.0.0.2'
+            lab.check(lab.registration.snap(replacement)[0]==peer['worker'][0],'replacement instance differs')
+            cfg2=online.validate(dict(cfg,panels=[cfg['panels'][0],dict(cfg['panels'][1],url=url,token=tokens[0],region='US-NY'),cfg['panels'][2]]))
+            moved=dict(body1,name='life-renamed',apiToken=tokens[0],address='127.0.0.2',port=proxy.server_address[1])
+            before=fleet.endpoint_mutation(master.api,apis,before,peer,moved,cfg2,
+                                           lab=True,clients=[master.api,replacement,second.api])
+            lab.check(deploy.proxy_document(cfg2,master,[master.api,replacement,second.api],token,1)==original,'management endpoint changed owner subscription')
+            peer=next(p for p in before['peers'] if p['node']==n1)
+            before=fleet.endpoint_mutation(master.api,[replacement,second.api],before,peer,
+                    dict(body1,name='life-renamed',apiToken=tokens[0]),dict(cfg2,panels=[cfg2['panels'][0],
+                    dict(cfg2['panels'][1],url=cfg['panels'][1]['url']),cfg2['panels'][2]]),
+                    lab=True,clients=[master.api,first.api,second.api])
+            cfg2=dict(cfg2,panels=[cfg2['panels'][0],dict(cfg2['panels'][1],url=cfg['panels'][1]['url']),cfg2['panels'][2]])
+        finally:
+            proxy.shutdown()
+            thread.join(3)
+    replacement=lab.inv.ReadAPI(cfg2['panels'][1]['url'],tokens[0],True)
     replacement.context=first.api.context
-    lab.check(lab.registration.snap(replacement)[0]==peer['worker'][0],'replacement instance differs')
-    cfg2=online.validate(dict(cfg,panels=[cfg['panels'][0],dict(cfg['panels'][1],token=tokens[0],region='US-NY'),cfg['panels'][2]]))
-    before=fleet.endpoint_mutation(master.api,apis,before,peer,dict(body1,name='life-renamed',apiToken=tokens[0]),cfg2,
-                                   lab=True,clients=[master.api,replacement,second.api])
     apis=[replacement,second.api]
     clients=[master.api,*apis]
     lab.check(deploy.proxy_document(cfg2,master,clients,token,1)==original,'old subscription changed after token rotation')
-    print('LIVE MANAGED same-instance token rotation, rename and region regroup passed',flush=True)
+    print('LIVE MANAGED actual management IP/port change, return, token rotation, rename and region regroup passed',flush=True)
     peer=next(p for p in before['peers'] if p['node']==n1)
     mi=peer['mapping'][first_id]
     before=transition.enable_one(master.api,apis,before,first_id,mi,lab=True)
@@ -83,7 +115,6 @@ def exercise(master,first,second,origin):
     peer=next(p for p in before['peers'] if p['node']==n1)
     target_peer=next(p for p in before['peers'] if p['node']==n2)
     mi2=target_peer['mapping'][spare_id]
-    before=transition.enable_one(master.api,apis,before,spare_id,mi2,lab=True)
     ids=sorted([local,mi])
     record=lab.boot.payload('lifecycle-migrate',ids,['trojan'],1,0,'never',1)
     def mutate(c,op,expected,targets):
