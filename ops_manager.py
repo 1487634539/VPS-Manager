@@ -23,12 +23,19 @@ NAME='vps-manager-ops'
 require=monitor.require
 
 @contextlib.contextmanager
-def locked():
+def locked(*,wait=False):
     cert.root_required();cert.private_dir(ROOT)
     fd=os.open(ROOT/'lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as f:
-        try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError: raise monitor.OpsError('已有运维操作，拒绝并行执行。') from None
+        deadline=time.monotonic()+60
+        while True:
+            try:
+                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait or time.monotonic()>=deadline:
+                    raise monitor.OpsError('已有运维操作，拒绝并行执行。') from None
+                time.sleep(.2)
         yield
 
 def policy(data):
@@ -197,7 +204,7 @@ def due(data,day,hour):
     return data['enabled'] and (data['last_backup_day'] is None or data['last_backup_day']<day) and hour>=data['backup_hour']
 
 def scheduled():
-    with locked():
+    with locked(wait=True):
         data=load();require(os.path.lexists(STATE) and data['script']==str(SCRIPT),'任务状态与脚本版本不一致。')
         if not data['enabled']: print('[跳过] 运维任务已禁用。');return True
         check_units(data)
