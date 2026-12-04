@@ -63,8 +63,10 @@ def validate(p):
     require(p['role']=='master' or (p['role']=='node' and 'options' in p),'只允许全新主服务器或新从服务器准备。')
     if 'options' in p:
         o=p['options']
-        require(isinstance(o,dict) and set(o) in (OPTIONS,OPTIONS|{'worker_master_ip'}),'部署选项不完整。')
+        require(isinstance(o,dict) and set(o) in (OPTIONS,OPTIONS|{'worker_master_ip'},OPTIONS|{'worker_master_ip','worker_reload'}),'部署选项不完整。')
         peer=fw.checked_panel_peer(o.get('worker_master_ip',''))
+        require(type(o.get('worker_reload',False)) is bool and (not o.get('worker_reload') or bool(peer)),
+                '从机重载要求已指定受限管理入口。')
         require(not peer or (p['role']=='node' and p['xui_mode']=='auto' and peer!=p['ip']),
                 '仅新从机允许指定不同的主机公网 IPv4。')
         require(o['mode'] in ('auto','semi') and isinstance(o['region'],str)
@@ -128,7 +130,8 @@ def steps(p):
         return result+['manual-panel']
     result+=['panel','drafts']
     if p['role']=='node':
-        return result+(['worker-entry','backup'] if worker_peer(p) else [])+['worker-handoff']
+        return result+((['worker-prepare','worker-entry','cert-reload','backup'] if advanced(p).get('worker_reload') else
+                        ['worker-entry','backup']) if worker_peer(p) else [])+['worker-handoff']
     result+=['client','activate','subscription']
     if advanced(p)['publish_auto']:
         result+=['publish-authorized']
@@ -256,7 +259,7 @@ def collect_plan():
        'acme':method,'email':email,'staging':staging,'timezone':timezone,'swap':swap,'bbr':bbr,
        'prefix':prefix,'target':target,'user':user,'protocols':[x for x in PROTOCOLS if x in selection],
        'quota':quota,'days':days,'reset':reset,'reset_day':day,'public':publish,
-       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto,'worker_master_ip':peer}}
+       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto,'worker_master_ip':peer,'worker_reload':bool(peer)}}
     validate(p)
     init.plan(timezone,swap,bbr)
     return p
@@ -406,7 +409,10 @@ def checkpoint(step,s):
         if worker_peer(p):
             worker.verify(p)
             print('[人工接力] 受限 HTTPS 入口已通过本机验证；凭据在 '+str(worker.STATE)+'（root-only）。需从指定主机验收连接，再注册及授权。')
-        print('[人工接力] 从机入站仍禁用且无用户；尚未注册、启用入站或配置证书重载；不能视为上线。')
+        if advanced(p).get('worker_reload'):
+            reconcile_evidence('cert-reload',p)
+            print('[通过] 从机证书自动重载已启用；尚未进行真实续签验收。')
+        print('[人工接力] 从机入站仍禁用且无用户；尚未注册或启用入站，不能视为上线。')
         return True
     if step=='manual-panel':
         print('[人工接力] 证书及前置环境已按计划处理，自动向导不接管人工安装产生的数据库。')
@@ -471,6 +477,10 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
             '节点名称前缀（如 JapanVps）：':p['prefix'],'节点证书域名：':d['node'],
             '已验证适用的 REALITY 目标域名（不带端口）：':p['target']},
             approved=['确认备份并创建 4 条禁用入站？[YES]：'])
+    if step=='worker-prepare':
+        api,info=local_api(p)
+        verify_drafts(p,drafts.API(info))
+        return worker.prepare_subscription(p,info)
     if step=='worker-entry':
         api,info=local_api(p)
         verify_drafts(p,drafts.API(info))
@@ -779,6 +789,11 @@ def reconcile_evidence(step,p,*,pending_since=None,dns_verify=None,token=None):
     if step=='drafts':
         api,info=local_api(p)
         verify_drafts(p,drafts.API(info))
+        return True
+    if step=='worker-prepare':
+        api,info=local_api(p)
+        verify_drafts(p,drafts.API(info))
+        worker.check_private_subscription(info)
         return True
     if step=='worker-entry':
         return worker.verify(p)

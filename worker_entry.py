@@ -18,6 +18,8 @@ import panel_install as panel
 import public_entry as public
 import server_registry as registry
 import system_init as init
+import inbound_drafts as drafts
+import subscription as sub
 
 STATE=pathlib.Path('/etc/vps-manager/worker-entry.json')
 UNIT=pathlib.Path('/etc/systemd/system/vps-manager-worker-entry.service')
@@ -141,6 +143,45 @@ def verify(p):
     return True
 
 
+def check_private_subscription(info,*,api=None):
+    api=api if api is not None else drafts.API(info,allow_settings=True)
+    settings=sub.read_settings(api)
+    require(settings.get('subEnable') is False and settings.get('subListen')=='127.0.0.1',
+            '从机原生订阅必须关闭且绑定回环。')
+    port=settings.get('subPort')
+    require(type(port) is int and 1<=port<=65535 and port!=PORT,'从机订阅端口异常。')
+    addresses=[line.split()[3] for line in panel.cmd(['ss','-H','-lnt']).splitlines()
+               if len(line.split())>=5 and line.split()[3].rsplit(':',1)[-1]==str(port)]
+    require(not addresses,'从机原生订阅仍存在监听；停止。')
+    return settings
+
+
+def prepare_subscription(p,info):
+    # Only a new, empty worker; no user or inbound mutation.
+    require(p['role']=='node' and p['options'].get('worker_reload') is True,'未授权从机准备。')
+    with drafts.lock():
+        api=drafts.API(info,allow_settings=True)
+        boot.empty_catalog(api)
+        panel.listeners_check()
+        before=sub.read_settings(api)
+        patch={'subEnable':False,'subListen':'127.0.0.1'}
+        if any(before.get(k)!=v for k,v in patch.items()):
+            desired=sub.prepare_settings(before,patch,info)
+            drafts.backup_database()
+            if sub.read_settings(api)!=before:
+                raise public.PublicError('从机设置在备份期间变化。')
+            api.call('setting/update','POST',desired)
+            sub.require_readback(desired,sub.read_settings(api))
+            panel.cmd(['systemctl','restart','x-ui'],timeout=60)
+            panel.tls_probe(info['domain'],cert.CONFIG/'live'/info['domain'])
+            sub.require_readback(desired,sub.read_settings(api))
+        check_private_subscription(info,api=api)
+        panel.listeners_check()
+        boot.empty_catalog(api)
+    print('[成功] 从机原生订阅关闭，初始入站保持禁用及无用户。')
+    return True
+
+
 def install(p,info):
     cert.root_required()
     ip,peer=profile(p)
@@ -148,6 +189,8 @@ def install(p,info):
     _,load=cert.call(['systemctl','show','-p','LoadState','--value',UNIT.name])
     require(load=='not-found','存在同名或未知服务。')
     panel.listeners_check()
+    if p['options'].get('worker_reload'):
+        check_private_subscription(info)
     content=unit_text(ip,peer)
     url='https://'+info['domain']+':2053/'+info['base_path']
     guid=registry.identity(inv.ReadAPI(url,info['api_token'],True))
