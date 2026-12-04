@@ -95,8 +95,8 @@ def fixture(p,protocol,decoy,*,email='labclient'):
            'server':'127.0.0.1','port':dest_port,'udp':True}
     if protocol=='vless':
         proxy.update(uuid=actual['uuid'],flow=lab.boot.FLOW,tls=True,network='tcp',
-                     servername=lab.DOMAIN,**{'client-fingerprint':'firefox',
-                     'reality-opts':{'public-key':pair[1],'short-id':short}})
+                     servername=lab.DOMAIN,**{'client-fingerprint':'chrome',
+                     'reality-opts':{'public-key':pair[1],'short-id':short,'support-x25519mlkem768':True}})
     else:
         proxy.update(sni=lab.DOMAIN,fingerprint=p.pin,**{'skip-cert-verify':False})
         if protocol=='hysteria':
@@ -179,7 +179,7 @@ def exercise(p,protocol,binary,server):
     global STAGE
     decoy=lab.port()
     args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),'-cert',p.folder/'fullchain.pem',
-          '-key',p.folder/'privkey.pem','-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519:P-256']
+          '-key',p.folder/'privkey.pem','-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519MLKEM768:X25519:P-256']
     with process(args,p.env,p.folder) as proc:
         ready(proc,decoy)
         STAGE='create protocol inbound and user'
@@ -226,7 +226,7 @@ def cross_node(master,worker,protocol,binary,server):
             decoy=lab.port()
             args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),
                   '-cert',p.folder/'fullchain.pem','-key',p.folder/'privkey.pem',
-                  '-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519:P-256']
+                  '-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519MLKEM768:X25519:P-256']
             proc=stack.enter_context(process(args,p.env,p.folder))
             ready(proc,decoy)
             fixtures.append(fixture(p,protocol,decoy,email=email))
