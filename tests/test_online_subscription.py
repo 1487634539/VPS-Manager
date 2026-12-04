@@ -168,6 +168,47 @@ class CenterTests(unittest.TestCase):
         with self.assertRaises(s.CenterError):
             s.validate(cfg)
 
+    def test_parallel_requests_share_only_inflight_capture(self):
+        import threading
+        entered=threading.Event()
+        release=threading.Event()
+        calls=[]
+        def capture():
+            calls.append(1)
+            if len(calls)==1:
+                entered.set()
+                self.assertTrue(release.wait(5))
+            return self.c
+        engine=s.Engine(self.cfg,capture_fn=capture)
+        results=[]
+        first=threading.Thread(target=lambda:results.append(engine.response('/v1/'+self.t1+'/direct',self.host)[0]))
+        first.start()
+        self.assertTrue(entered.wait(5))
+        second=threading.Thread(target=lambda:results.append(engine.response('/v1/'+self.t2+'/direct',self.host)[0]))
+        second.start()
+        time.sleep(.05)
+        release.set()
+        first.join(5)
+        second.join(5)
+        self.assertEqual(sorted(results),[200,200])
+        self.assertEqual(len(calls),2)
+        self.assertEqual(engine.response('/v1/'+self.t1+'/direct',self.host)[0],200)
+        self.assertEqual(len(calls),4)
+
+    def test_revoke_while_stopped_does_not_restart(self):
+        from contextlib import nullcontext
+        state={'phase':'stopped'}
+        with patch.object(admin,'locked',return_value=nullcontext()),patch.object(admin,'load',return_value=self.cfg), \
+             patch.object(admin,'state_for',return_value=state),patch.object(admin,'folder_for'), \
+             patch.object(admin,'ensure_units'),patch.object(admin,'stop_service') as stop, \
+             patch.object(admin,'save_config') as save,patch.object(admin,'save_state'), \
+             patch.object(admin,'activate') as activate,patch('builtins.input',return_value='YES'),patch('builtins.print'):
+            admin.change_account('owner','revoke')
+            stop.assert_called_once()
+            self.assertNotIn('owner',save.call_args.args[0]['accounts'])
+            activate.assert_not_called()
+            self.assertEqual(state['phase'],'stopped')
+
     def test_service_hardening_and_private_credentials(self):
         units=admin.unit_text(pathlib.Path('/root/cert/sub.example.com'))
         service=units[admin.NAME+'.service']

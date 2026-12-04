@@ -216,6 +216,10 @@ def stop_service():
 def activate(cfg,state):
     folder=folder_for(cfg,state)
     ensure_units(folder)
+    # Reject unexpected systemd drop-ins which could change isolation or command.
+    require(call('show',NAME+'.service','--property=FragmentPath','--value')==str(UNITS/(NAME+'.service'))
+            and not call('show',NAME+'.service','--property=DropInPaths','--value'),
+            '订阅服务实际单元或附加配置不同。')
     state['phase']='pending'
     save_state(state)
     state['cert_digest']=cert_digest(folder,cfg['domain'])
@@ -279,6 +283,8 @@ def setup():
     cert.root_required()
     with locked():
         require(not os.path.lexists(CONFIG) and not os.path.lexists(STATE),'已有订阅中心；使用管理菜单，不覆盖。')
+        require(not any(os.path.lexists(UNITS/n) for n in (NAME+'.service',RENEW+'.service',RENEW+'.timer')),
+                '已存在同名服务单元；不自动接管。')
         domain=cert.domain_name(input('独立订阅域名：').strip())
         port=boot.bounded_int(input('独立 HTTPS 端口（默认 2443）：').strip() or '2443',1024,65535)
         bind=input('绑定 IPv4（默认127.0.0.1；公网须明确填写本机公网IP）：').strip() or '127.0.0.1'
@@ -315,7 +321,13 @@ def change_account(email,op):
     with locked():
         cfg=load()
         state=state_for(cfg)
-        verify_phase(cfg,state)
+        if op=='revoke':
+            # Revocation must remain possible even if the upstream is offline
+            # or this service was stopped. Never restart a stopped center.
+            ensure_units(folder_for(cfg,state))
+        else:
+            verify_phase(cfg,state)
+        restart=state['phase']=='verified' and is_active()
         if op=='revoke':
             require(email in cfg['accounts'],'订阅账号不存在。')
             new=dict(cfg,accounts={k:v for k,v in cfg['accounts'].items() if k!=email})
@@ -339,7 +351,12 @@ def change_account(email,op):
         save_config(new)
         if token is not None:
             export_urls(new,email,token)
-        activate(new,state)
+        if restart:
+            activate(new,state)
+        else:
+            state['phase']='stopped'
+            save_state(state)
+            print('[成功] Token 已从私有配置移除；订阅服务保持停止。')
 
 def reconfigure():
     with locked():

@@ -137,6 +137,51 @@ def use_sing(binary,folder,doc,proxy,server,env,certfile):
         lab.check(proto.single_request(listen,server,token,lab.PAYLOAD),'sing-box real request failed')
         lab.check(server.requests.get(token)==1,'sing-box origin request missing or duplicate')
 
+def actual_provider_client(binary,folder,cfg,doc,server,env):
+    # No changes to provider URL, token, endpoint, credentials or TLS verification.
+    # Test-only local host mapping and routes prevent Internet traffic.
+    conf=json.loads(json.dumps(doc))
+    listen=lab.port()
+    conf['mixed-port']=listen
+    conf['hosts']={lab.DOMAIN:'127.0.0.1'}
+    conf['dns']={'enable':False}
+    conf['rules']=['MATCH,REGION-JP']
+    for p in conf['proxy-providers'].values():
+        p['health-check']['enable']=False
+    for g in conf['proxy-groups']:
+        if g.get('url'):
+            g['url']='http://127.0.0.1:'+str(server.server_address[1])+'/probe/health'
+    workspace=folder/'provider-runtime'
+    workspace.mkdir()
+    path=workspace/'config.json'
+    path.write_text(json.dumps(conf))
+    with (workspace/'client.log').open('w+b') as log,proto.process([binary,'-d',workspace,'-f',path],env,workspace,log) as proc:
+        proto.ready(proc,listen,timeout=60)
+        end=time.monotonic()+60
+        while time.monotonic()<end:
+            token='/'+secrets.token_hex(16)
+            try:
+                if proto.single_request(listen,server,token,lab.PAYLOAD):
+                    lab.check(server.requests.get(token)==1,'provider origin request repeated')
+                    break
+            except (OSError,http.client.HTTPException):
+                pass
+            lab.check(token not in server.seen,'provider origin response failed')
+            lab.check(proc.poll() is None,'provider client exited')
+            time.sleep(1)
+        else:
+            log.flush()
+            log.seek(0)
+            text=log.read(1024*1024).decode(errors='replace').lower()
+            print('LIVE CENTER provider diagnostic categories: '+','.join(x for x in
+                  ('certificate','timeout','no such host','403','404','503','provider','connection refused','empty','proxy not found')
+                  if x in text),flush=True)
+            raise RuntimeError('live provider request failed')
+        cache=workspace/'proxy_providers'
+        lab.check(cache.is_dir() and any(p.is_file() for p in cache.iterdir()),'client provider cache absent')
+    print('LIVE CENTER actual Mihomo HTTPS Provider download and proxy connection passed',flush=True)
+
+
 def exercise(master,worker,server,mihomo,sing,folder,env):
     global STAGE
     decoy=lab.port()
@@ -197,14 +242,18 @@ def exercise(master,worker,server,mihomo,sing,folder,env):
             print('LIVE CENTER generated full Mihomo direct/provider and sing-box configurations parsed',flush=True)
             STAGE='actual generated proxy data plane'
             for p in direct['proxies']:
+                print('LIVE CENTER data plane checking '+p['type'],flush=True)
                 edge=worker if p['type']=='tuic' else master
-                copy=dict(p,server='127.0.0.1')
+                copy=dict(p,server='127.0.0.1',name='LAB')
                 if p['type']!='vless':
                     copy['fingerprint']=edge.pin
                 proto.fetch(edge,mihomo,copy,server,allowed=True)
                 if p['type']!='vless':
                     use_sing(sing,folder,sb,p,server,env,edge.folder/'fullchain.pem')
             print('LIVE CENTER actual four Mihomo and three sing-box generated-node TCP connections passed',flush=True)
+            STAGE='actual Mihomo HTTPS provider download'
+            friend_provider=request(cfg,master,friend_token,'mihomo',200)
+            actual_provider_client(mihomo,folder,cfg,friend_provider,server,env)
             STAGE='live permission revocation and disable'
             before=capture(cfg,apis)
             keep=sorted([vless,hy,tr])

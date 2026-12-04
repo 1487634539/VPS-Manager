@@ -27,4 +27,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - run: |
+          test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted
+          printf '\n127.0.0.1 panel.lab.test\n' | sudo tee -a /etc/hosts >/dev/null
       - run: python3 tests/online_subscription_contract_lab.py
