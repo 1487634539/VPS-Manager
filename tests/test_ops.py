@@ -107,6 +107,11 @@ class Backup(unittest.TestCase):
         self.assertTrue(bad.exists() and unrelated.exists())
         self.assertEqual(len(b.list_bundles(self.store)),3)
 
+    def test_retention_protects_recovery_source(self):
+        bundles=sorted([self.bundle() for _ in range(4)])
+        self.assertEqual(b.retention(2,root=self.store,protected={bundles[0].name}),1)
+        self.assertTrue(bundles[0].exists())
+
     def test_restore_stopped_rejects_wal_and_identity(self):
         src=make_db(self.root/'restore.db')
         other=make_db(self.root/'other.db','other')

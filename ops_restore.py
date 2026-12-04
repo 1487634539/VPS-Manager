@@ -32,6 +32,7 @@ import ops_manager as ops
 import ops_monitor as monitor
 
 STATE=ops.ROOT/'local-restore.json'
+HOLDS=backup.ROOT/'restore-holds'
 require=monitor.require
 
 def database_guard(path):
@@ -116,7 +117,8 @@ def restore():
         if input('确认恢复同一独立测试面板？[输入 RESTORE]：').strip()!='RESTORE': return False
         require(registry.identity(environment())==guid and backup.verify(folder)==m,'确认期间面板或备份变化。')
         # Persist before stopping; a failed/unknown action requires inspection.
-        rescue=backup.build([],[],local_db=backup.DB)
+        cert.private_dir(HOLDS)
+        rescue=backup.build([],[],local_db=backup.DB,root=HOLDS)
         rec={'schema':1,'phase':'pending','guid':guid,'source':folder.name,'source_sha256':backup.sha(source),
              'rescue':rescue.name}
         boot.save_to(STATE,rec,initial=not os.path.lexists(STATE))
@@ -124,7 +126,7 @@ def restore():
             cert.ok(['systemctl','stop','x-ui.service'],timeout=60);stopped()
             require(not sidecars(backup.DB) and compatible(database_guard(backup.DB),target),'停止后数据库状态变化。')
             # Save exact stopped image, not just the pre-stop WAL snapshot.
-            old=backup.build([],[],local_db=backup.DB);rec['stopped_backup']=old.name;boot.save_to(STATE,rec)
+            old=backup.build([],[],local_db=backup.DB,root=HOLDS);rec['stopped_backup']=old.name;boot.save_to(STATE,rec)
             require(backup.sha(source)==rec['source_sha256'],'恢复源变化。')
             replace_stopped(backup.DB,source,guid)
             cert.ok(['systemctl','start','x-ui.service'],timeout=60)

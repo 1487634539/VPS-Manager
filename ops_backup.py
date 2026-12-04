@@ -173,7 +173,7 @@ def list_bundles(root=None):
     root=ROOT if root is None else root;cert.private_dir(root)
     return sorted([p for p in root.iterdir() if re.fullmatch(NAME,p.name) and p.is_dir() and not p.is_symlink()],reverse=True)
 
-def retention(keep,*,root=None):
+def retention(keep,*,root=None,protected=()):
     root=ROOT if root is None else root
     require(type(keep) is int and 2<=keep<=90,'保留份数必须为2～90。')
     valid=[]
@@ -181,9 +181,11 @@ def retention(keep,*,root=None):
         try: verify(p);valid.append(p)
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,monitor.OpsError): print('[警告] 损坏备份不自动删除。')
     # Invalid bundles and unrelated directories are never pruned.
+    removed=0
     for p in valid[keep:]:
-        require(p.parent==root and re.fullmatch(NAME,p.name),'保留路径异常。');shutil.rmtree(p)
-    sync_dir(root);return max(0,len(valid)-keep)
+        if p.name in protected: continue
+        require(p.parent==root and re.fullmatch(NAME,p.name),'保留路径异常。');shutil.rmtree(p);removed+=1
+    sync_dir(root);return removed
 
 def select():
     items=list_bundles();require(bool(items),'没有新格式备份。')

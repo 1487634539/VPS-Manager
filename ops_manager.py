@@ -100,7 +100,14 @@ def backup_once(keep):
         except BaseException:
             os.rename(p,p.with_name('quarantine-'+p.name))
             raise
-        n=backup.retention(keep)
+        # Preserve a referenced restore source even after it ages out.
+        from ops_restore import STATE as restore_state
+        protected=set()
+        if os.path.lexists(restore_state):
+            rec=boot.private_json(restore_state)
+            if rec.get('phase') in ('pending','failed'):
+                protected.add(rec['source'])
+        n=backup.retention(keep,protected=protected)
     print('[成功] 已校验备份 '+p.name+'；清理过期完整备份 '+str(n)+' 份。')
     print('[注意] 含敏感凭据，未加密；远端只保存数据库，本机另保存配置；不是跨面板同一事务。')
     return True

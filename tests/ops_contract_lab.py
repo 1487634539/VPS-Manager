@@ -21,9 +21,9 @@ def entry(p,region):
             'url':'https://'+lab.DOMAIN+':'+str(p.port)+'/'+p.path,'token':p.token,'loopback':True}
 
 def exercise(root,p,worker):
-    mi=lab.inbound(p,'Ops-Master')
+    mi,_=lab.inbound(p,'Ops-Master')
     lab.create(p,'ops-initial',mi)
-    wi=lab.inbound(worker,'Ops-Worker')
+    wi,_=lab.inbound(worker,'Ops-Worker')
     lab.create(worker,'ops-worker',wi)
     entries=[entry(p,'JP'),entry(worker,'US-LA')]
     reports=monitor.fleet_reports(entries,apis=[p.api,worker.api])
