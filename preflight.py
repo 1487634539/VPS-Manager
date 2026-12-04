@@ -54,7 +54,7 @@ def collect():
     for name in SERVICES:
         good, state = command(['systemctl', 'show', '--property=LoadState', '--value', name + '.service'])
         state = state.strip()
-        services[name] = state if good and state in ('loaded', 'not-found', 'masked') else 'unknown'
+        services[name] = state if (state == 'not-found' or good and state in ('loaded', 'masked')) else 'unknown'
     return {'os': osinfo, 'root': os.geteuid() == 0, 'ports': ports,
             'services': services, 'paths': [p for p in PATHS if os.path.lexists(p)],
             'systemd': pathlib.Path('/run/systemd/system').is_dir(),
@@ -95,7 +95,10 @@ def preflight():
     role = {'1': 'master', '2': 'node', '3': 'existing'}.get(choice)
     if role is None:
         raise ValueError('无效角色')
-    data = collect()
+    preflight_report(collect(), role)
+
+
+def preflight_report(data, role):
     issues = assess(data, role)
     print('系统：', data['os'].get('ID', '未知'), data['os'].get('VERSION_ID', '未知'))
     print('根分区可用空间：%.1f MiB' % (data['free_bytes'] / 1024**2))

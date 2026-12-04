@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.1.1 — deliberately limited, non-destructive baseline."""
+"""VPS-Manager v0.1.2 — development preview."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
+from system_init import system_init, InitError
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.1.1'
+VERSION = '0.1.2'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
@@ -168,12 +169,12 @@ def backup():
         output=BACKUPS/f'vps-{stamp}-{os.getpid()}.tar.gz'; os.replace(archive,output)
     print('[成功] 配置备份：'+str(output)); print('[注意] 含敏感凭据，未加密；不是整机镜像，未验证恢复。请加密后异地保存。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init}
 def run(action):
     try: ACTIONS[action]()
-    except (Failure,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
+    except (Failure,InitError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
         # Failure is controlled; other exceptions may contain secrets or paths.
-        e=sys.exc_info()[1]; print('[失败] '+(str(e) if isinstance(e,Failure) else '操作中止或本地配置异常，请检查输入和权限。'),file=sys.stderr); return 1
+        e=sys.exc_info()[1]; print('[失败] '+(str(e) if isinstance(e,(Failure,InitError)) else '操作中止或本地配置异常，请检查输入和权限。'),file=sys.stderr); return 1
     return 0
 
 def main():
@@ -184,7 +185,7 @@ def main():
     if a!='menu': return run(a)
     options=list(ACTIONS)
     while True:
-        print('\n=== VPS-Manager '+VERSION+' ===\n1. 选择角色及自动/手动模式\n2. 环境与服务检查\n3. DNS 新增（自动或手动指南）\n4. 3X-UI API 检查（只读或手动指南）\n5. SQLite 及配置备份\n6. 部署预检（只读、冲突检查）\n0. 退出\n提示：协议部署、主从写入、安全加固尚未实现。')
+        print('\n=== VPS-Manager '+VERSION+' ===\n1. 选择角色及自动/手动模式\n2. 环境与服务检查\n3. DNS 新增（自动或手动指南）\n4. 3X-UI API 检查（只读或手动指南）\n5. SQLite 及配置备份\n6. 部署预检（只读、冲突检查）\n7. 新服务器系统初始化（需确认）\n0. 退出\n提示：协议部署、主从写入、安全加固尚未实现。')
         try: choice=input('请选择：').strip()
         except (EOFError,KeyboardInterrupt): return 0
         if choice=='0': return 0
