@@ -23,6 +23,10 @@ jobs:
   periodic:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cycle: [daily, monthly]
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tests/periodic_contract_lab.py
+      - run: python3 tests/periodic_contract_lab.py ${{ matrix.cycle }}

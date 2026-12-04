@@ -4,6 +4,7 @@ No global clock adjustment, production credentials, simulated byte counters,
 or manual reset API call. Both panels use independent temporary TZ files.
 """
 import os
+import datetime
 import pathlib
 import subprocess
 import sys
@@ -24,7 +25,7 @@ def zone(root,name,offset):
     return str(root/name)
 
 
-def run(master,worker,server,boundary):
+def run(master,worker,server,boundary,cycle,day):
     local,_=lab.inbound(master,'Cycle-Master')
     remote,tag=lab.inbound(worker,'Cycle-Worker')
     lab.create(master,'cyclecontrol',local)
@@ -46,8 +47,8 @@ def run(master,worker,server,boundary):
         return lab.cluster.mutations(master.user,before,email,op,expected,target,
             lambda o,e,t:lab.cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
     # Independent controls: never reset, and a deliberately disabled daily user.
-    for email,cycle in (('cycleactive','daily'),('cyclemanual','daily'),('cyclenever','never')):
-        body=lab.boot.payload(email,target,['trojan'],1,0,cycle,1)
+    for email,period in (('cycleactive',cycle),('cyclemanual',cycle),('cyclenever','never')):
+        body=lab.boot.payload(email,target,['trojan'],1,0,period,day if period=='monthly' else 1)
         before=mutate(before,email,'add',body['client'])
         pw=body['client']['password']
         lab.trojan(master,local,pw,server,allowed=True)
@@ -68,7 +69,7 @@ def run(master,worker,server,boundary):
             break
         time.sleep(1)
     else:
-        raise RuntimeError('native daily reset did not reach both panels')
+        raise RuntimeError('native '+cycle+' reset did not reach both panels')
     after=lab.synchronized(master,worker)
     for n,v in control.items():
         lab.check(lab.usage(master,n)==v,'unrelated or manually disabled account was reset')
@@ -79,13 +80,15 @@ def run(master,worker,server,boundary):
     lab.trojan(master,local,pw,server,allowed=True)
     lab.trojan(worker,remote,pw,server,allowed=True)
     lab.await_usage(master,'cycleactive',2*len(lab.PAYLOAD))
-    print('LIVE PERIODIC daily master scheduler resets both counters; manual disable and never-reset controls preserved',flush=True)
+    print('LIVE PERIODIC '+cycle+' master scheduler resets both counters; manual disable and never-reset controls preserved',flush=True)
 
 
 def main():
     lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
               os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.geteuid()!=0,
               'requires disposable GitHub-hosted runner')
+    cycle=sys.argv[1] if len(sys.argv)==2 else 'daily'
+    lab.check(cycle in ('daily','monthly','weekly'),'unsupported reset fixture')
     rootpath=pathlib.Path(os.environ['RUNNER_TEMP'])
     lab.check(rootpath.is_dir() and not rootpath.is_symlink(),'runner temp unavailable')
     os.umask(0o077)
@@ -103,10 +106,13 @@ def main():
         boundary=(int(time.time())//60+5)*60
         minute=(boundary//60)%1440
         offset=-minute if minute<=720 else 1440-minute
+        local=datetime.datetime.fromtimestamp(boundary+offset*60,datetime.timezone.utc)
+        lab.check(cycle!='weekly' or local.weekday()==6,'weekly reset requires a real Sunday boundary')
+        lab.check(cycle!='monthly' or 1<=local.day<=28,'monthly fixture must use an allowed date')
         me=dict(env,TZ=zone(root,'LabMaster',offset))
         we=dict(env,TZ=zone(root,'LabWorker',offset+30))
         with lab.origin() as server,lab.LabPanel(source,root/'master',me,server.server_address[1]) as master,lab.LabPanel(source,root/'worker',we,server.server_address[1]) as worker:
-            run(master,worker,server,boundary)
+            run(master,worker,server,boundary,cycle,local.day)
 
 
 if __name__=='__main__':

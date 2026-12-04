@@ -200,7 +200,9 @@ assert len(PAYLOAD)==256*1024
 
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.server.seen.add(self.path)
+        with self.server.seen_lock:
+            self.server.seen.add(self.path)
+            self.server.requests[self.path]=self.server.requests.get(self.path,0)+1
         payload=b'probe' if self.path.startswith('/probe/') else PAYLOAD
         self.send_response(200)
         self.send_header('Content-Length',str(len(payload)))
@@ -218,6 +220,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
 def origin():
     with http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin) as server:
         server.seen=set()
+        server.seen_lock=threading.Lock()
+        server.requests={}
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:

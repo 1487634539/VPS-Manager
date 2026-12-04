@@ -348,6 +348,9 @@ def register_additional():
         return
     name=input('新从节点名称：').strip()
     nodes.connection(worker,name)
+    print('将向已核验的主面板发送新从面板 Token 进行不保存的 HTTPS 探测。')
+    if input('确认探测？[YES]：').strip()!='YES':
+        return
     nodes.health_probe(nodes.probe(master,'nodes/test',worker,name))
     options=nodes.options(worker.get('inbounds/options'),direct=True)
     tags=nodes.compare_options(options,nodes.options(nodes.probe(master,'nodes/inbounds',worker,name),direct=False))

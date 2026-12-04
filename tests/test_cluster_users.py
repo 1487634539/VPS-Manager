@@ -48,6 +48,18 @@ class ClusterTests(unittest.TestCase):
             response.assert_called_once_with(master,'POST','nodes/setEnable/4',{'enable':False})
             capture.assert_called_once_with(master,workers,lab=False,paused=4)
 
+    def test_expand_scope_only_empty_explicit(self):
+        row={'tag':'one','shareAddrStrategy':'node','shareAddr':'','settings':{'clients':[]}}
+        extra=dict(row,tag='two')
+        before={'peers':[{'node':2,'tags':['one'],'worker':('w',{1:row,2:extra},{})}]}
+        self.assertEqual(c.scope_expansion_plan(before,2,['one','two'])['node'],2)
+        for tags in (['two'],['one'],['one','three']):
+            with self.assertRaises(c.ClusterError):
+                c.scope_expansion_plan(before,2,tags)
+        extra['settings']={'clients':[{'email':'x'}]}
+        with self.assertRaises(c.ClusterError):
+            c.scope_expansion_plan(before,2,['one','two'])
+
     def test_policy(self):
         self.assertTrue(c.policy_match({'enable':True},{'enable':True}))
         self.assertFalse(c.policy_match({'enable':True},{'enable':False}))

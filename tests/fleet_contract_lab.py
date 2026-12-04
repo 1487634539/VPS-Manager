@@ -35,6 +35,7 @@ def capture(master,workers,**kw):
 def exercise(master,first,second,server):
     local,_=lab.inbound(master,'Fleet-Master')
     one,t1=lab.inbound(first,'Fleet-One')
+    extra,t_extra=lab.inbound(first,'Fleet-Extra')
     # Custom address on second worker: verify native projection migration
     # does not rewrite its actual address.
     body=lab.drafts.payloads('Fleet',lab.DOMAIN,'target.lab.test',second.folder,('a'*43,'b'*43),'a'*16)[-1]
@@ -44,7 +45,7 @@ def exercise(master,first,second,server):
     t2=next(r['tag'] for r in second.api.get('inbounds/options') if r['id']==two)
     for p,i in ((master,local),(first,one),(second,two)):
         p.request('inbounds/setEnable/'+str(i),{'enable':True})
-    n1,_=add_worker(master,first,t1,'fleet-one')
+    n1,body1=add_worker(master,first,t1,'fleet-one')
     old=capture(master,[first])
     n2,body2=add_worker(master,second,t2,'fleet-two',existing=old,custom=True)
     workers=[first,second]
@@ -82,8 +83,11 @@ def exercise(master,first,second,server):
     print('LIVE FLEET three-panel traffic, revoke/attach, reset and delete passed',flush=True)
     paused=lab.cluster.sync_mutation(master.api,apis,after,pause=True,node_id=n2,lab=True)
     resumed=lab.cluster.sync_mutation(master.api,apis,paused,pause=False,node_id=n2,lab=True)
-    lab.cluster.rename_node(master.api,apis,resumed,n2,'fleet-renamed',lab_body=body2)
+    renamed=lab.cluster.rename_node(master.api,apis,resumed,n2,'fleet-renamed',lab_body=body2)
     print('LIVE FLEET targeted pause/resume and rename passed',flush=True)
+    expanded=lab.cluster.expand_scope(master.api,apis,renamed,n1,sorted([t1,t_extra]),lab_body=body1)
+    lab.check(extra in next(p for p in expanded['peers'] if p['node']==n1)['mapping'],'new scope missing')
+    print('LIVE FLEET exact scope expansion preserves existing configuration passed',flush=True)
     master.request('nodes/del/'+str(n2),denied=True)
     print('LIVE FLEET attached removal refusal passed',flush=True)
 

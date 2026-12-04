@@ -11,6 +11,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,43 @@ def download_client(root):
     return binary
 
 
+def exact_read(sock,n):
+    result=bytearray()
+    while len(result)<n:
+        part=sock.recv(n-len(result))
+        if not part:
+            raise OSError('SOCKS connection closed')
+        result.extend(part)
+    return bytes(result)
+
+
+def single_request(listen,server,token,expected):
+    # SOCKS5, exactly one HTTP request per attempt; no hidden HTTP proxy retry.
+    with socket.create_connection(('127.0.0.1',listen),timeout=8) as sock:
+        sock.sendall(b'\x05\x01\x00')
+        lab.check(exact_read(sock,2)==b'\x05\x00','local SOCKS negotiation failed')
+        sock.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('127.0.0.1')+struct.pack('!H',server.server_address[1]))
+        header=exact_read(sock,4)
+        if header[0]!=5 or header[1]!=0:
+            return False
+        if header[3]==1:
+            exact_read(sock,4)
+        elif header[3]==4:
+            exact_read(sock,16)
+        elif header[3]==3:
+            exact_read(sock,exact_read(sock,1)[0])
+        else:
+            raise RuntimeError('local SOCKS address type invalid')
+        exact_read(sock,2)
+        sock.sendall(('GET '+token+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())
+        response=http.client.HTTPResponse(sock)
+        try:
+            response.begin()
+            return response.status==200 and response.read(len(expected)+1)==expected
+        finally:
+            response.close()
+
+
 def fetch(p,binary,proxy,server,*,allowed):
     """A real client process; only request the ephemeral HTTP origin."""
     with tempfile.TemporaryDirectory(dir=p.folder) as tmp:
@@ -144,23 +182,17 @@ def fetch(p,binary,proxy,server,*,allowed):
             until=time.monotonic()+45 if allowed else time.monotonic()
             while True:
                 token=('/' if allowed else '/probe/')+secrets.token_hex(16)
-                url='http://127.0.0.1:'+str(server.server_address[1])+token
-                conn=http.client.HTTPConnection('127.0.0.1',listen,timeout=6)
                 good=False
                 try:
-                    conn.request('GET',url,headers={'Connection':'close'})
-                    response=conn.getresponse()
-                    expected=lab.PAYLOAD if allowed else b'probe'
-                    good=response.status==200 and response.read(len(expected)+1)==expected
+                    good=single_request(listen,server,token,lab.PAYLOAD if allowed else b'probe')
                 except (OSError,http.client.HTTPException):
                     pass
-                finally:
-                    conn.close()
                 if not allowed:
                     lab.check(not good and token not in server.seen,'unauthorized client reached origin')
                     lab.check(client.poll() is None,'client crashed instead of denying request')
                     return
                 if good and token in server.seen:
+                    lab.check(server.requests.get(token)==1,'origin received duplicate request')
                     return
                 lab.check(token not in server.seen,'origin reached but response failed; do not retry bulk traffic')
                 if time.monotonic()>=until:
