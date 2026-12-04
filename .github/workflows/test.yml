@@ -8,5 +8,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash -n install.sh
-      - run: python3 -m py_compile manager.py preflight.py system_init.py
+      - run: python3 -m py_compile manager.py preflight.py system_init.py firewall.py
       - run: python3 -m unittest discover -s tests -v
