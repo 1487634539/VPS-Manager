@@ -143,16 +143,20 @@ def verify_local_tls(domain,folder,attempts=15):
     raise SubscriptionError('本地订阅 TLS 或证书回读失败。')
 
 
+def require_readback(expected,actual):
+    if not drafts.subset(expected,actual):
+        raise SubscriptionError('设置回读不同或缺少字段，停止。')
+
+
 def configure(api,info,patch,before):
     desired=prepare_settings(before,patch,info)
     backup=drafts.backup_database()
     record={'phase':'settings-pending','backup':str(backup),'domain':patch['subDomain'],
-            'settings_hash':boot.digest(patch),'template_hash':boot.digest(json.loads(patch['subClashRules']))}
+            'settings_hash':boot.digest(patch),'settings_keys':sorted(patch),'template_hash':boot.digest(json.loads(patch['subClashRules']))}
     panel_install.write_private(STATE,record)
     api.call('setting/update','POST',desired)
     actual=read_settings(api)
-    if any(actual.get(k)!=v for k,v in desired.items()):
-        raise SubscriptionError('整表设置回读不同，禁止自动重启；请检查私有备份。')
+    require_readback(desired,actual)
     print('[通过] 配置已写入并回读。尚未重启面板。')
     # restart is explicitly confirmed by the caller. Check both services.
     panel_install.cmd(['systemctl','restart','x-ui'],timeout=60)
@@ -161,9 +165,7 @@ def configure(api,info,patch,before):
     panel_install.listeners_check()
     panel_install.tls_probe(info['domain'],certificate.CONFIG/'live'/info['domain'])
     verify_local_tls(patch['subDomain'],certificate.CONFIG/'live'/patch['subDomain'])
-    if any(read_settings_once_value!=patch[k] for k,read_settings_once_value in
-           [(k,v) for k,v in read_settings(api).items() if k in patch]):
-        raise SubscriptionError('重启后设置不一致。')
+    require_readback(desired,read_settings(api))
     # Keep subscription excluded, check no credential / permission drift.
     state_ready(api)
     record['phase']='local-preview'
@@ -179,7 +181,7 @@ def subscription_setup():
     if choice!='2':
         raise SubscriptionError('无效模式。')
     info=drafts.private_record()
-    api=drafts.API(info)
+    api=drafts.API(info,allow_settings=True)
     if os.path.lexists(STATE):
         raise SubscriptionError('已有订阅操作记录，禁止重复写入。')
     state,rows=state_ready(api)
@@ -301,7 +303,7 @@ def fetch_yaml(domain,subid):
 
 def subscription_verify():
     info=drafts.private_record()
-    api=drafts.API(info)
+    api=drafts.API(info,allow_settings=True)
     state=boot.private_json(boot.STATE)
     sub=boot.private_json(STATE)
     if state.get('phase')!='activated' or sub.get('phase')!='local-preview':
@@ -319,6 +321,9 @@ def subscription_verify():
         if boot.config_hash(dict(row,excludeFromSub=True))!=state['inbound_hashes'].get(str(i)):
             raise SubscriptionError('除订阅排除外的入站配置已变化。')
     actual=read_settings(api)
+    keys=sub.get('settings_keys')
+    if not isinstance(keys,list) or any(not isinstance(k,str) or k not in actual for k in keys) or boot.digest({k:actual[k] for k in keys})!=sub.get('settings_hash'):
+        raise SubscriptionError('订阅设置已变化或缺少字段。')
     template=json.loads(actual['subClashRules'])
     if (actual.get('subListen')!='127.0.0.1' or actual.get('subDomain')!=sub['domain']
         or actual.get('subPort')!=PORT or actual.get('subEnable') is not True

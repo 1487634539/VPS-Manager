@@ -115,12 +115,30 @@ class SubscriptionTests(unittest.TestCase):
             api.call.assert_called_once()
 
     def test_api_methods(self):
-        api=s.drafts.API({'domain':'panel.example.com','base_path':'a'*32,'api_token':'x'*40})
+        api=s.drafts.API({'domain':'panel.example.com','base_path':'a'*32,'api_token':'x'*40},allow_settings=True)
         with patch.object(s.drafts,'LocalHTTPS') as conn:
             for path,method in [('setting/all','GET'),('setting/updateUser','POST'),('setting/restartPanel','POST')]:
                 with self.assertRaises(s.drafts.InboundError):
                     api.call(path,method)
             conn.assert_not_called()
+
+    def test_readback_missing_field(self):
+        with self.assertRaises(s.SubscriptionError):
+            s.require_readback({'subEnable':True,'subPort':2096},{'subPort':2096})
+        s.require_readback({'subEnable':True},{'subEnable':True,'extra':1})
+
+    def test_setting_opt_in(self):
+        api=s.drafts.API({'domain':'panel.example.com','base_path':'a'*32,'api_token':'x'*40})
+        with patch.object(s.drafts,'LocalHTTPS') as conn:
+            with self.assertRaises(s.drafts.InboundError):
+                api.call('setting/update','POST',{})
+            conn.assert_not_called()
+        api=s.drafts.API({'domain':'panel.example.com','base_path':'a'*32,'api_token':'x'*40},allow_settings=True)
+        with patch.object(s.drafts,'LocalHTTPS') as conn:
+            r=conn.return_value.getresponse.return_value
+            r.status=200
+            r.read.return_value=b'{"success":true,"obj":{"subEnable":true}}'
+            self.assertEqual(s.read_settings(api),{'subEnable':True})
 
 
 if __name__=='__main__':

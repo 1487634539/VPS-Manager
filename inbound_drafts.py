@@ -109,7 +109,8 @@ class LocalHTTPS(http.client.HTTPSConnection):
 
 
 class API:
-    def __init__(self,info):
+    def __init__(self,info,*,allow_settings=False):
+        self.allow_settings=allow_settings
         self.domain=certificate.domain_name(info['domain'])
         self.base='/'+info['base_path']+'/panel/api/'
         self.token=info['api_token']
@@ -117,6 +118,8 @@ class API:
 
     def call(self,path,method='GET',body=None):
         # 仅允许已知的本地端点；不跟随跳转、不使用环境代理。
+        if path.startswith('setting/') and not self.allow_settings:
+            raise InboundError('当前操作不允许调用设置接口。')
         if not re.fullmatch(r'(?:server/(?:status|getNewX25519Cert)|nodes/list|setting/(?:all|update)|inbounds/(?:list|add|get/[1-9][0-9]*|setEnable/[1-9][0-9]*)|clients/(?:list|add|get/[A-Za-z0-9][A-Za-z0-9_-]{0,39}))',path):
             raise InboundError('不允许调用此接口。')
         if method!=('POST' if path in ('inbounds/add','clients/add','setting/all','setting/update') or path.startswith('inbounds/setEnable/') else 'GET'):
