@@ -236,6 +236,7 @@ def snapshots(domains):
 def verify(plan):
     if panel.cmd(['systemctl','is-active','x-ui'])!='active':
         raise ReloadError('x-ui 未运行。')
+    panel.tls_probe(plan['panel'],folder(plan['panel']))
     if plan.get('role')=='node':
         _,needed=worker_runtime(plan)
     elif plan.get('role')=='cluster-master':
@@ -247,7 +248,6 @@ def verify(plan):
         panel.listeners_check()
         sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
         needed={tuple(x) for x in plan['ports']}
-    panel.tls_probe(plan['panel'],folder(plan['panel']))
     for n in range(15):
         if needed<=boot.listeners():
             return
@@ -280,7 +280,7 @@ def reconcile(state,plan):
         panel.cmd(['systemctl','restart','x-ui'],timeout=60)
         verify(plan)
         if runtime is not None and runtime_fn(plan)!=runtime:
-            raise ReloadError('重启期间从机用户授权或入站状态变化；停止自动重试。')
+            raise ReloadError('重启期间主从用户授权或入站状态变化；停止自动重试。')
         if catalog()!=plan or snapshots(plan['domains'])!=current:
             raise ReloadError('重启期间配置或证书再次变化。')
         state.update(phase='armed',loaded=current,pending=None)

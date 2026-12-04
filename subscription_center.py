@@ -326,6 +326,9 @@ def change_account(email,op):
             # or this service was stopped. Never restart a stopped center.
             ensure_units(folder_for(cfg,state))
         else:
+            from cluster_transition import present, topology
+            if present():
+                topology()
             verify_phase(cfg,state)
         restart=state['phase']=='verified' and is_active()
         if op=='revoke':
@@ -417,6 +420,9 @@ def stop():
 
 def resume():
     with locked():
+        from cluster_transition import present, topology
+        if present():
+            topology()
         cfg=load()
         state=state_for(cfg)
         folder=folder_for(cfg,state)

@@ -5,6 +5,9 @@ on:
     branches: [main, dev/v0.7.0]
     paths:
       - 'deploy_wizard.py'
+      - 'cluster_transition.py'
+      - 'cert_reload.py'
+      - 'worker_entry.py'
       - 'inbound_drafts.py'
       - 'daily_users.py'
       - 'bootstrap_client.py'

@@ -14,6 +14,7 @@ import socket
 import panel_contract_lab as lab
 import deploy_wizard as wizard
 import worker_entry as worker
+import cluster_transition as transition
 
 
 def exercise(panel,origin):
@@ -73,6 +74,39 @@ def exercise(panel,origin):
     print('LIVE restricted worker relay preserved verified TLS/API identity; unapproved source denied',flush=True)
 
 
+def cluster_exercise(master,edge,origin):
+    # Both real panel instances use loopback-only fixtures. No host firewall,
+    # production services, public DNS, or admin credentials are modified.
+    local,_=lab.inbound(master,'join-local')
+    wi,tag=lab.inbound(edge,'join-worker')
+    excluded,_=lab.inbound(edge,'join-excluded')
+    master.request('inbounds/setEnable/'+str(local),{'enable':True})
+    lab.create(master,'join-user',local)
+    wizard.publish_inbound(master.api,lab.registration.snap(master.api),local)
+    plan=lab.registration.prepare(master.api,edge.api,[tag])
+    lab.check(not plan['imported'] and not plan['worker'][2],'worker not empty')
+    body={'name':'join-edge','remark':'','scheme':'https','address':'127.0.0.1',
+          'port':edge.port,'basePath':'/'+edge.path+'/','apiToken':edge.token,
+          'enable':True,'allowPrivateAddress':True,'tlsVerifyMode':'pin',
+          'pinnedCertSha256':edge.pin,'inboundSyncMode':'selected','inboundTags':[tag],'outboundTag':''}
+    ident=master.request('nodes/add',body)['id']
+    lab.registration.verify_sync(master.api,edge.api,plan,ident,'join-edge',allow_lab=True)
+    c=lab.cluster.capture(master.api,edge.api,lab=True)
+    mi=c['peers'][0]['mapping'][wi]
+    c=transition.enable_one(master.api,edge.api,c,wi,mi,lab=True)
+    lab.check(not c['peers'][0]['worker'][2] and not c['peers'][0]['worker'][1][excluded]['enable'],
+              'empty activation changed user or unrelated inbound')
+    target=sorted([local,mi])
+    lab.cluster.precheck(c,'join-user','permissions',{},target)
+    c=lab.cluster.mutations(master.user,c,'join-user','permissions',{},target,
+        lambda o,e,t:lab.cluster.verify_result(master.api,edge.api,c,'join-user',o,e,t,lab=True))
+    lab.check(lab.users.links(c['peers'][0]['bu']['join-user'])==[wi],'new worker authorization mismatch')
+    password=c['au']['join-user']['client']['password']
+    lab.trojan(master,local,password,origin,allowed=True)
+    lab.trojan(edge,wi,password,origin,allowed=True)
+    print('LIVE empty worker activation/publication, selected authorization and real two-panel data plane passed',flush=True)
+
+
 def main():
     lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
               os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.geteuid()!=0,
@@ -91,6 +125,8 @@ def main():
         source=lab.panel.unpack(archive,unpack)
         with lab.origin() as origin,lab.LabPanel(source,root/'panel',env,origin.server_address[1]) as panel:
             exercise(panel,origin)
+        with lab.origin() as origin,lab.LabPanel(source,root/'master',env,origin.server_address[1]) as master,lab.LabPanel(source,root/'edge',env,origin.server_address[1]) as edge:
+            cluster_exercise(master,edge,origin)
     print('LIVE DEPLOYMENT CONTRACT PASSED (isolated panel only)',flush=True)
 
 

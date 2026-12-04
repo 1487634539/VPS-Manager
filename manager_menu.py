@@ -11,7 +11,7 @@ GROUPS=(
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),
   ('四协议入站准备（新测试机）','inbound-drafts'),
-  ('初始用户入站启用（新测试机）','inbound-activate'))),
+  ('初始用户入站启用（新测试机）','inbound-activate'),('受管从机空白入站启用及发布（测试）','cluster-worker-activate'))),
  ('用户管理',(
   ('日常用户管理（含本机多用户迁移）','users'),
   ('主从集中用户及统一订阅（测试）','cluster-users'),

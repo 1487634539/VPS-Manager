@@ -393,6 +393,7 @@ def execute(master,worker,before,email,op,expected,target):
     user_guard(master,worker)
     precheck(before,email,op,expected,target)
     with drafts.lock():
+        user_guard(master,worker)
         cert.private_dir(ROOT)
         folder=ROOT/before['master'][0]
         cert.private_dir(folder)

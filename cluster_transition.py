@@ -6,6 +6,8 @@ The old journal and private recovery manifest are kept; not a generic
 adoption or automatic rollback of a production panel.
 """
 import contextlib
+import http.client
+import time
 import json
 import os
 import pathlib
@@ -64,8 +66,12 @@ def native_private():
         require(boot.private_json(public.STATE).get('phase')=='disabled',
                 '原生公网订阅仍在使用或状态未知，请先确认用户改用独立中心。')
     for suffix in ('.socket','.service'):
-        require(cert.call(['systemctl','is-active',public.NAME+suffix])[1] in ('inactive','failed','unknown'),
-                '原生公网入口未停止。')
+        unit=public.NAME+suffix
+        rc,load=cert.call(['systemctl','show','-p','LoadState','--value',unit])
+        if load!='not-found':
+            require(rc==0 and load in ('loaded','masked') and
+                    cert.call(['systemctl','is-active',unit])[1] in ('inactive','failed'),
+                    '原生公网入口未停止或状态未知。')
     require(public.local_addresses()==['127.0.0.1:2096'],'原生订阅不是唯一回环监听。')
     public.check_firewall()
 
@@ -133,6 +139,8 @@ def preflight(p,cfg,worker,name,region,tags):
     require(same_api(master,local) and registry.identity(master)==registry.identity(local),'中心主面板与部署实例不同。')
     before=online.capture(cfg)
     account_check(cfg,before)
+    require(p['user'] in cfg['accounts'],'缺少部署初始用户的独立订阅。')
+    check_initial_https(p,cfg,before)
     old_reload=reload_ready()
     binding=local_binding(p,before)
     old_cert=reload.snapshots(binding['domains'])
@@ -142,7 +150,7 @@ def preflight(p,cfg,worker,name,region,tags):
     require(daily.stable(reg_plan['master'])==daily.stable(before['master']),'主面板读回变化。')
     entry=worker_panel(worker,region,reg_plan['worker'][0])
     new=online.validate(dict(cfg,panels=[cfg['panels'][0],entry]))
-    daily.assert_available(reg.ROOT[reg_plan['master'][0]]/'last-registration.json')
+    daily.assert_available(reg.ROOT/reg_plan['master'][0]/'last-registration.json')
     for name_ in ('last-operation.json','sync-control.json'):
         daily.assert_available(cluster.ROOT/reg_plan['master'][0]/name_)
     for snap in (reg_plan['master'],reg_plan['worker']):
@@ -157,7 +165,8 @@ def registration_guard(master,worker,name,tags,plan):
     require(len(cfg['panels'])==1 and same_api(master,online.api_for(cfg['panels'][0])) and
             registry.identity(master)==s['master']==plan['master'][0] and
             registry.identity(worker)==s['worker']==plan['worker'][0] and
-            s['plan_hash']==plan['digest'] and s['name']==name and s['tags']==sorted(tags),
+            s['plan_hash']==plan['digest'] and s['name']==name and s['tags']==sorted(tags) and
+            boot.digest(cfg['panels']+[worker_panel(worker,s['region'],s['worker'])])==s['panels_hash'],
             '注册请求与已确认迁移计划不同。')
     check_empty_worker(plan)
     native_private()
@@ -176,6 +185,8 @@ def topology(*,phases=('ready',)):
             '受管主从配置发生变化。')
     native_private()
     c=online.capture(cfg)
+    require(len(c['peers'])==1 and sorted(c['peers'][0]['tags'])==s['tags'],
+            '受管同步范围已变化。')
     require(local_binding(p,c)==s['binding'],'主机证书或静态入站基线变化。')
     return s,cfg,c
 
@@ -186,6 +197,9 @@ def catalog():
 
 def runtime(plan):
     s,cfg,c=topology(phases=('ready','verifying'))
+    for path in (reg.ROOT/s['master']/'last-registration.json',cluster.ROOT/s['master']/'last-operation.json',
+                 cluster.ROOT/s['master']/'sync-control.json'):
+        daily.assert_available(path)
     require(plan==s['binding'],'主机重载计划变化。')
     ports={boot.PROTOCOLS[r['protocol']] for r in c['master'][1].values()
            if r.get('nodeId') in (None,0) and r['enable']}
@@ -227,7 +241,7 @@ def check_initial_https(p,cfg,c):
         raw=resp.read(online.MAX_BODY+1)
         require(resp.status==200 and len(raw)<=online.MAX_BODY and json.loads(raw)==online.render(cfg,token,nodes_,'direct'),
                 '原订阅链接实际返回不符。')
-    except (OSError,ValueError):
+    except (OSError,http.client.HTTPException,ValueError):
         raise cluster.ClusterError('原订阅 HTTPS 验证失败。') from None
     finally:
         conn.close()
@@ -248,13 +262,13 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
         boot.save_to(backup,{'center_config':cfg,'center_state':fresh['center_state'],'reload':fresh['old_reload']},initial=True)
         state={'schema':1,'phase':'pending','master':fresh['registration']['master'][0],
                'worker':fresh['registration']['worker'][0],'plan_hash':fresh['registration']['digest'],
-               'name':name,'tags':sorted(tags),'binding':fresh['binding'],'panels_hash':boot.digest(fresh['new']['panels']),
+               'name':name,'region':region,'tags':sorted(tags),'binding':fresh['binding'],'panels_hash':boot.digest(fresh['new']['panels']),
                'recovery':str(backup)}
         boot.save_to(STATE,state,initial=True)
         try:
-            cert.ok(['systemctl','stop',reload.NAME+'.timer'])
+            cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
             require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),'旧重载任务正在执行。')
-            center.call('stop',center.RENEW+'.timer')
+            center.call('disable','--now',center.RENEW+'.timer')
             cs=fresh['center_state']
             cs['phase']='pending'
             center.save_state(cs)
@@ -275,7 +289,7 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
             check_initial_https(p,new,online.capture(new))
             state['phase']='ready'
             boot.save_to(STATE,state)
-            cert.ok(['systemctl','start',reload.NAME+'.timer'])
+            cert.ok(['systemctl','enable','--now',reload.NAME+'.timer'])
             require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','主机重载定时器未恢复。')
         except BaseException:
             state['phase']='failed'
@@ -283,11 +297,14 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
             with contextlib.suppress(Exception):
                 boot.save_to(STATE,state)
             with contextlib.suppress(Exception):
-                cert.ok(['systemctl','stop',reload.NAME+'.timer'])
+                cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
             with contextlib.suppress(Exception):
-                center.call('stop',center.RENEW+'.timer')
+                center.call('disable','--now',center.RENEW+'.timer')
             with contextlib.suppress(Exception):
                 center.stop_service()
+                cs=center.state_for(center.load())
+                cs['phase']='pending'
+                center.save_state(cs)
             print('[中止] 主从迁移未完整确认；保留原配置备份与注册记录，禁止自动重试。')
             raise
     print('[成功] 首次主从登记、旧订阅链接、主机证书重载已完成本机验证。')
@@ -324,6 +341,109 @@ def join():
     print('不启用从机入站，不增加账号授权；不自动恢复失败的未知写入。')
     if input('确认首次接入并迁移现有主机服务？[YES]：').strip()=='YES':
         return execute(p,cfg,worker,name,region,selected,reviewed)
+
+
+def activation_plan(c,ids):
+    require(len(c['peers'])==1 and isinstance(ids,list) and ids==sorted(set(ids)) and bool(ids),
+            '仅支持已核验的单从精确入站范围。')
+    peer=c['peers'][0]
+    mapping=peer['mapping']
+    require(set(ids)<=set(mapping.values()),'只能启用当前选定的从机入站。')
+    pairs=[]
+    for wi,mi in sorted(mapping.items()):
+        if mi not in ids:
+            continue
+        for row in (c['master'][1][mi],peer['worker'][1][wi]):
+            require(row.get('enable') is False and row.get('excludeFromSub') is True
+                    and not cluster.embedded(row),'只允许禁用、未发布、无用户的入站。')
+        pairs.append((wi,mi))
+    return pairs
+
+
+def changed_snapshot(s,ident,**fields):
+    result=(s[0],dict(s[1]),s[2])
+    result[1][ident]=dict(result[1][ident],**fields)
+    return result
+
+
+def await_projection(master,worker,expected_master,expected_worker,*,lab=False,attempts=60):
+    # A bounded read-only wait for the exact expected snapshots; no write retries.
+    for i in range(attempts):
+        try:
+            c=cluster.capture(master,worker,lab=lab)
+            if (daily.stable(c['master'])==daily.stable(expected_master) and
+                daily.stable(c['peers'][0]['worker'])==daily.stable(expected_worker)):
+                return c
+        except (cluster.ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+            pass
+        if i+1<attempts:
+            time.sleep(1)
+    raise cluster.ClusterError('从机启用/发布的主从配置回读未确认；禁止自动重试。')
+
+
+def enable_one(master,worker,before,wi,mi,*,lab=False,attempts=60):
+    from deploy_wizard import publish_inbound
+    require(activation_plan(before,[mi])==[(wi,mi)],'启用目标与映射不同。')
+    a,b=before['master'],before['peers'][0]['worker']
+    daily.decode(daily.response(worker,'POST','inbounds/setEnable/'+str(wi),{'enable':True}))
+    after=await_projection(master,worker,changed_snapshot(a,mi,enable=True),
+                           changed_snapshot(b,wi,enable=True),lab=lab,attempts=attempts)
+    # Local worker is authoritative for data-plane publication. If upstream
+    # does not mirror the flag, leave pending rather than guess another write.
+    b=publish_inbound(worker,after['peers'][0]['worker'],wi)
+    return await_projection(master,worker,changed_snapshot(after['master'],mi,excludeFromSub=False),
+                            b,lab=lab,attempts=attempts)
+
+
+def activate_worker():
+    master,worker=connected()
+    user_guard(master,worker)
+    before=cluster.capture(master,worker)
+    peer=before['peers'][0]
+    available={}
+    for wi,mi in sorted(peer['mapping'].items()):
+        a,b=before['master'][1][mi],peer['worker'][1][wi]
+        if all(r.get('enable') is False and r.get('excludeFromSub') is True and not cluster.embedded(r)
+               for r in (a,b)):
+            available[mi]=wi
+            print(str(mi)+' | '+a['protocol']+' | '+str(a['port']))
+    require(bool(available),'没有可启用的空白受管从机入站。')
+    ids=boot.pick(input('精确选择需启用和发布的主面板入站 ID：').strip(),available)
+    pairs=activation_plan(before,ids)
+    print('仅启用并发布所选空白入站，不创建用户、不修改任何现有账号权限。')
+    print('下一步使用主从集中用户管理精确授权；未授权用户不会获得新节点。')
+    if input('确认执行？[YES]：').strip()!='YES':
+        return False
+    with drafts.lock():
+        user_guard(master,worker)
+        fresh=cluster.capture(master,worker)
+        require(cluster.baseline(fresh)==cluster.baseline(before),'确认期间配置变化。')
+        folder=cluster.ROOT/before['master'][0]
+        cert.private_dir(cluster.ROOT)
+        cert.private_dir(folder)
+        journal=folder/'last-operation.json'
+        for path in (journal,folder/'sync-control.json',reg.ROOT/before['master'][0]/'last-registration.json'):
+            daily.assert_available(path)
+        for s in (before['master'],peer['worker']):
+            daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
+        backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in (master,worker)]
+        fresh=cluster.capture(master,worker)
+        require(cluster.baseline(fresh)==cluster.baseline(before),'备份期间配置变化。')
+        state={'phase':'pending','operation':'activate-empty-worker','master':before['master'][0],
+               'worker':peer['worker'][0],'ids':ids,'backups':backups,'plan_hash':cluster.baseline(before),
+               'confirmed':[]}
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        for wi,mi in pairs:
+            fresh=enable_one(master,worker,fresh,wi,mi)
+            state['confirmed'].append(mi)
+            boot.save_to(journal,state)
+        cfg=center.load()
+        c=online.capture(cfg)
+        require(cluster.baseline(c)==cluster.baseline(fresh),'中心实际拓扑与启用结果不同。')
+        state['phase']='verified'
+        boot.save_to(journal,state)
+    print('[成功] 所选空白入站已启用并回读；账号授权未变化，实际协议连接仍需验收。')
+    return True
 
 
 def status():
