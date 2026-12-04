@@ -91,6 +91,7 @@ FLEET_GROUP=(
  ('同步维护暂停/恢复','node-sync-control'),('不可逆空闲节点退役','node-decommission'),
  ('主从状态及恢复','cluster-join-status'),('恢复已确认变更后的服务','fleet-recover'),
  ('恢复首次接入服务','cluster-join-recover'),('迁移 v0.7 固定服务路径','fleet-upgrade'),
+ ('独立测试扩大同步范围','node-expand-scope'),
  ('独立测试空节点移除','node-remove-empty'),
 )
 
