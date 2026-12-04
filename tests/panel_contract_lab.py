@@ -210,12 +210,20 @@ class Origin(http.server.BaseHTTPRequestHandler):
         # BaseHTTPRequestHandler appends the terminating CRLF and flushes.
         header_bytes=sum(map(len,self._headers_buffer))+2
         self.end_headers()
+        # Count bytes accepted by the origin socket, including partial writes.
+        # A socket send is not proof that the client consumed those bytes.
+        sent=0
         try:
-            n=self.wfile.write(payload)
-            with self.server.seen_lock:
-                self.server.wire[self.path]=(header_bytes,n)
+            while sent<len(payload):
+                n=self.connection.send(memoryview(payload)[sent:])
+                if n<=0:
+                    break
+                sent+=n
         except (BrokenPipeError,ConnectionResetError):
             pass
+        finally:
+            with self.server.seen_lock:
+                self.server.wire[self.path]=(header_bytes,sent)
 
     def log_message(self,*args):
         pass

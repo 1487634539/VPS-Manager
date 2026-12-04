@@ -139,9 +139,9 @@ def exact_read(sock,n):
     return bytes(result)
 
 
-def single_request(listen,server,token,expected):
+def single_request(listen,server,token,expected,*,timeout=8):
     # SOCKS5, exactly one HTTP request per attempt; no hidden HTTP proxy retry.
-    with socket.create_connection(('127.0.0.1',listen),timeout=8) as sock:
+    with socket.create_connection(('127.0.0.1',listen),timeout=timeout) as sock:
         sock.sendall(b'\x05\x01\x00')
         lab.check(exact_read(sock,2)==b'\x05\x00','local SOCKS negotiation failed')
         sock.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('127.0.0.1')+struct.pack('!H',server.server_address[1]))
@@ -166,6 +166,58 @@ def single_request(listen,server,token,expected):
             response.close()
 
 
+def wire_evidence(server,paths):
+    with server.seen_lock:
+        counts=[server.requests.get(t,0) for t in paths]
+        wire=[server.wire.get(t) for t in paths]
+    return {'attempts':len(paths),'origin_requests':sum(counts),
+            'completed_records':sum(v is not None for v in wire),
+            'http_header':sum(v[0] for v in wire if v is not None),
+            'http_body':sum(v[1] for v in wire if v is not None),
+            'http_upload':sum(len(('GET '+t+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())*n
+                              for t,n in zip(paths,counts))}
+
+
+def one_bulk_tuic(listen,server):
+    """Only readiness probes may repeat. Never replay a measured bulk request."""
+    probes=[]
+    deadline=time.monotonic()+45
+    while True:
+        path='/probe/'+secrets.token_hex(16)
+        probes.append(path)
+        try:
+            good=single_request(listen,server,path,b'probe',timeout=8)
+        except (OSError,http.client.HTTPException):
+            good=False
+        if good:
+            break
+        if time.monotonic()>=deadline or len(probes)>=12:
+            print('LAB TUIC readiness evidence '+json.dumps(wire_evidence(server,probes),sort_keys=True),flush=True)
+            raise RuntimeError('TUIC authenticated readiness did not succeed')
+        time.sleep(1)
+    # The authenticated probe has exactly five body bytes. Use the same real
+    # Mihomo process and credential, but a fresh connection for the bulk test.
+    # No retry even if a bulk connection fails before the origin is observed.
+    token='/'+secrets.token_hex(16)
+    try:
+        good=single_request(listen,server,token,lab.PAYLOAD,timeout=30)
+    except (OSError,http.client.HTTPException):
+        good=False
+    for _ in range(200):
+        bulk=wire_evidence(server,[token])
+        if bulk['completed_records']:
+            break
+        time.sleep(.01)
+    probe=wire_evidence(server,probes)
+    print('LAB TUIC readiness evidence '+json.dumps(probe,sort_keys=True),flush=True)
+    print('LAB TUIC single bulk evidence '+json.dumps(bulk,sort_keys=True),flush=True)
+    lab.check(good and bulk['origin_requests']==1 and bulk['completed_records']==1
+              and bulk['http_body']==len(lab.PAYLOAD),'TUIC single bulk request incomplete or duplicated; no replay')
+    lab.check(probe['origin_requests']<=len(probes) and probe['http_body']<=5*len(probes),
+              'TUIC readiness probe unexpectedly duplicated')
+    return dict(bulk,readiness=probe)
+
+
 def fetch(p,binary,proxy,server,*,allowed):
     """A real client process; only request the ephemeral HTTP origin."""
     with tempfile.TemporaryDirectory(dir=p.folder) as tmp:
@@ -179,6 +231,8 @@ def fetch(p,binary,proxy,server,*,allowed):
         env=dict(p.env,DISABLE_EMBED_CA='true',SSL_CERT_FILE=str(p.folder/'fullchain.pem'))
         with (folder/'client.log').open('w+b') as log, process([binary,'-d',folder,'-f',path],env,folder,log) as client:
             ready(client,listen)
+            if allowed and proxy['type']=='tuic':
+                return one_bulk_tuic(listen,server)
             # Only retry positive reads with independent paths; never write APIs here.
             until=time.monotonic()+45 if allowed else time.monotonic()
             attempts=[]
@@ -206,6 +260,8 @@ def fetch(p,binary,proxy,server,*,allowed):
                         if wire is not None:
                             break
                         time.sleep(.01)
+                    if wire is None or wire[1]!=len(lab.PAYLOAD) or sum(counts)!=1:
+                        print('LAB origin failed evidence '+json.dumps(wire_evidence(server,attempts),sort_keys=True),flush=True)
                     lab.check(wire is not None and wire[1]==len(lab.PAYLOAD) and sum(counts)==1,
                               'origin wire evidence incomplete or duplicate request')
                     request_bytes=len(('GET '+token+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())
