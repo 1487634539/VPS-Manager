@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.6.0（开发预览）
+
+- 独立 HTTPS 在线订阅中心，按真实主从面板授权实时生成用户私有订阅、地区/协议 Provider、Mihomo 配置和 sing-box 配置；签发、轮换、吊销随机 Token，不缓存已完成的授权快照。
+- 独立端口、DynamicUser 与 systemd LoadCredential、私有文件、并发核验、限流及证书变更检查；不修改已有 DNS、防火墙、代理或面板服务。上游 v3.12.0 需专用 admin API Token，本工具仅调用固定读取接口。
+- [349 项离线测试](https://github.com/1487634539/VPS-Manager/actions/runs/47298493512)与[真实双面板订阅验收](https://github.com/1487634539/VPS-Manager/actions/runs/47298493461)均通过（97b8bc4）。Mihomo 四协议、sing-box 三协议实际 TCP、真实 HTTPS Provider 下载/连接、地区权限隔离、撤销、禁用恢复及 Token 轮换通过。
+- 官方 sing-box 对固定新版 Xray Reality ML-KEM 的兼容性尚未确认，默认排除 VLESS；未降低服务端安全配置。Debian 实机 systemd 部署、真实公网、GUI 客户端、长期负载仍待验收；仅开发预览。
+
 ## 0.5.0（开发预览）
 
 - 1 主 + 最多 7 个直接从面板；全部直接核验、批量授权、统一用户配额与有效期、手动重置、显式耗尽配额恢复、删除、全量备份及失败锁定。

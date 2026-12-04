@@ -1,0 +1,33 @@
+name: Isolated online subscription center
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/online-subscription]
+    paths:
+      - 'online_subscription.py'
+      - 'subscription_center.py'
+      - 'unified_profile.py'
+      - 'subscription.py'
+      - 'cluster_users.py'
+      - 'node_registration.py'
+      - 'daily_users.py'
+      - 'bootstrap_client.py'
+      - 'inbound_drafts.py'
+      - 'existing_inventory.py'
+      - 'server_registry.py'
+      - 'tests/online_subscription_contract_lab.py'
+      - 'tests/panel_contract_lab.py'
+      - 'tests/protocol_contract_lab.py'
+      - '.github/workflows/subscription-center.yml'
+permissions:
+  contents: read
+jobs:
+  live-center:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted
+          printf '\n127.0.0.1 panel.lab.test\n' | sudo tee -a /etc/hosts >/dev/null
+      - run: python3 tests/online_subscription_contract_lab.py
