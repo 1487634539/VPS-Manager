@@ -119,6 +119,22 @@ def subscription_template():
     print('[说明] 上方 JSON 对象也是合法 YAML；粘贴到 Clash 路由模板。不得添加固定 proxies。')
 
 
+PUBLIC_STATE=pathlib.Path('/etc/vps-manager/public-subscription.json')
+
+
+def allowed_subscription_addresses():
+    addresses={'127.0.0.1:'+str(PORT)}
+    if os.path.lexists(PUBLIC_STATE):
+        import ipaddress
+        state=boot.private_json(PUBLIC_STATE)
+        if state.get('phase') in ('starting','published','stopping','failed'):
+            ip=ipaddress.IPv4Address(state['ip'])
+            if not ip.is_global:
+                raise SubscriptionError('公网入口地址异常。')
+            addresses.add(str(ip)+':'+str(PORT))
+    return addresses
+
+
 def verify_local_tls(domain,folder,attempts=15):
     import ssl
     pem=(folder/'fullchain.pem').read_text().split('-----END CERTIFICATE-----',1)[0]+'-----END CERTIFICATE-----\n'
@@ -131,7 +147,7 @@ def verify_local_tls(domain,folder,attempts=15):
                 raw=panel_install.cmd(['ss','-H','-lnt'])
                 addresses=[line.split()[3] for line in raw.splitlines()
                            if len(line.split())>=5 and line.split()[3].rsplit(':',1)[-1]==str(PORT)]
-                if addresses!=['127.0.0.1:'+str(PORT)]:
+                if '127.0.0.1:'+str(PORT) not in addresses or len(addresses)!=len(set(addresses)) or not set(addresses)<=allowed_subscription_addresses():
                     raise SubscriptionError('订阅监听不是预期的本地回环。')
                 return
         except OSError:
@@ -262,7 +278,7 @@ def verify_document(doc,expected,template):
             raise SubscriptionError('订阅模板回读不同：'+k)
 
 
-def fetch_yaml(domain,subid):
+def fetch_yaml(domain,subid,*,connection_factory=None):
     # No token in stdout, logs or external destinations. Verify TLS; no redirects.
     if not re.fullmatch(r'[0-9a-f]{32}',subid):
         raise SubscriptionError('Sub ID 格式异常。')
@@ -271,7 +287,7 @@ def fetch_yaml(domain,subid):
     except ImportError:
         raise SubscriptionError('缺少 PyYAML；请在测试机安装 Debian python3-yaml 后重试只读检查。') from None
     import ssl
-    conn=drafts.LocalHTTPS(domain,PORT,timeout=20,context=ssl.create_default_context())
+    conn=(connection_factory or drafts.LocalHTTPS)(domain,PORT,timeout=20,context=ssl.create_default_context())
     try:
         conn.request('GET','/mihomo/'+subid,headers={'User-Agent':'mihomo','Accept':'application/yaml'})
         r=conn.getresponse()
@@ -301,7 +317,7 @@ def fetch_yaml(domain,subid):
         conn.close()
 
 
-def subscription_verify():
+def verified_context():
     info=drafts.private_record()
     api=drafts.API(info,allow_settings=True)
     state=boot.private_json(boot.STATE)
@@ -330,7 +346,13 @@ def subscription_verify():
         or actual.get('subClashEnable') is not True or boot.digest(template)!=sub['template_hash']):
         raise SubscriptionError('订阅设置已变化。')
     verify_local_tls(sub['domain'],certificate.CONFIG/'live'/sub['domain'])
-    doc=fetch_yaml(sub['domain'],record['subId'])
-    verify_document(doc,expected_proxies(rows,record,ids),template)
+    expected=expected_proxies(rows,record,ids)
+    return sub['domain'],record['subId'],expected,template
+
+
+def subscription_verify():
+    domain,subid,expected,template=verified_context()
+    doc=fetch_yaml(domain,subid)
+    verify_document(doc,expected,template)
     print('[通过] 本地 Mihomo YAML 节点、认证、权限及分流模板符合预期。未输出订阅凭据。')
     print('仍为本地回环测试；公网可达性、客户端导入和真实代理连接未验证。')

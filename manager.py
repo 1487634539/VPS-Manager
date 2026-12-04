@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.1.10 — development preview."""
+"""VPS-Manager v0.1.11 — development preview."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
@@ -12,10 +12,11 @@ from bootstrap_client import client_create, inbound_activate, ClientError
 from subscription import subscription_setup, subscription_template, subscription_verify, SubscriptionError
 from firewall_persist import persist_enable, persist_status, persist_disable
 from cert_reload import reload_enable, reload_status, reload_disable, ReloadError
+from public_entry import public_publish, public_status, public_disable, panel_access, PublicError
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.1.10'
+VERSION = '0.1.11'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
@@ -177,12 +178,12 @@ def backup():
         output=BACKUPS/f'vps-{stamp}-{os.getpid()}.tar.gz'; os.replace(archive,output)
     print('[成功] 配置备份：'+str(output)); print('[注意] 含敏感凭据，未加密；不是整机镜像，未验证恢复。请加密后异地保存。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access}
 def run(action):
     try: ACTIONS[action]()
-    except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
+    except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
         # Failure is controlled; other exceptions may contain secrets or paths.
-        e=sys.exc_info()[1]; print('[失败] '+(str(e) if isinstance(e,(Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError)) else '操作中止或本地配置异常，请检查输入和权限。'),file=sys.stderr); return 1
+        e=sys.exc_info()[1]; print('[失败] '+(str(e) if isinstance(e,(Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError)) else '操作中止或本地配置异常，请检查输入和权限。'),file=sys.stderr); return 1
     return 0
 
 def main():
@@ -193,7 +194,7 @@ def main():
     if a!='menu': return run(a)
     options=list(ACTIONS)
     while True:
-        print('\n=== VPS-Manager '+VERSION+' ===\n1. 选择角色及自动/手动模式\n2. 环境与服务检查\n3. DNS 新增（自动或手动指南）\n4. 3X-UI API 检查（只读或手动指南）\n5. SQLite 及配置备份\n6. 部署预检（只读、冲突检查）\n7. 新服务器系统初始化（需确认）\n8. 防火墙预览及限时试运行\n9. 从新 SSH 会话确认保留运行时规则\n10. 移除本工具运行时防火墙\n11. SSL 证书检查\n12. 新服务器证书申请（HTTP/DNS）\n13. SSL 测试续签\n14. 启用独立续签定时器\n15. 新服务器 3X-UI 安装\n16. 3X-UI 版本及服务检查\n17. 四协议入站准备（禁用态）\n18. 创建初始客户端及指定入站授权\n19. 启用初始客户端授权入站\n20. 生成 Mihomo 路由和 DNS 模板\n21. 配置本地 HTTPS 订阅预览\n22. 验证本地 Mihomo 订阅\n23. 防火墙开机持久化\n24. 开机防火墙状态检查\n25. 取消防火墙开机任务\n26. 启用证书变更自动重载\n27. 检查证书自动重载状态\n28. 停止证书自动重载\n0. 退出\n提示：仅测试面板支持初始客户端及入站启用；订阅仅支持本地预览；公网发布、主从和安全加固待实现。')
+        print('\n=== VPS-Manager '+VERSION+' ===\n1. 选择角色及自动/手动模式\n2. 环境与服务检查\n3. DNS 新增（自动或手动指南）\n4. 3X-UI API 检查（只读或手动指南）\n5. SQLite 及配置备份\n6. 部署预检（只读、冲突检查）\n7. 新服务器系统初始化（需确认）\n8. 防火墙预览及限时试运行\n9. 从新 SSH 会话确认保留运行时规则\n10. 移除本工具运行时防火墙\n11. SSL 证书检查\n12. 新服务器证书申请（HTTP/DNS）\n13. SSL 测试续签\n14. 启用独立续签定时器\n15. 新服务器 3X-UI 安装\n16. 3X-UI 版本及服务检查\n17. 四协议入站准备（禁用态）\n18. 创建初始客户端及指定入站授权\n19. 启用初始客户端授权入站\n20. 生成 Mihomo 路由和 DNS 模板\n21. 配置本地 HTTPS 订阅预览\n22. 验证本地 Mihomo 订阅\n23. 防火墙开机持久化\n24. 开机防火墙状态检查\n25. 取消防火墙开机任务\n26. 启用证书变更自动重载\n27. 检查证书自动重载状态\n28. 停止证书自动重载\n29. 公网订阅发布\n30. 公网订阅状态检查\n31. 停止公网订阅入口\n32. 管理面板访问指引\n0. 退出\n提示：仅测试面板支持初始客户端及入站启用；公网订阅仅支持隔离测试 IPv4；主从和安全加固待实现。')
         try: choice=input('请选择：').strip()
         except (EOFError,KeyboardInterrupt): return 0
         if choice=='0': return 0
