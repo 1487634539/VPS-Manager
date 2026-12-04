@@ -292,8 +292,9 @@ def manual():
     print('完整步骤见 docs/初始用户及入站启用.md。手动配置不会自动生成本工具状态记录。')
 
 
-def client_create():
-    choice=input('模式 [1 半自动指引/2 自动创建初始用户]（默认 1）：').strip() or '1'
+def client_create(*, ask=None):
+    ask = input if ask is None else ask
+    choice=ask('模式 [1 半自动指引/2 自动创建初始用户]（默认 1）：').strip() or '1'
     if choice=='1':
         manual()
         return
@@ -304,16 +305,16 @@ def client_create():
         raise ClientError('已有初始客户端操作记录，禁止重试。')
     before=empty_catalog(api)
     show_catalog(before)
-    ids=pick(input('授权入站 ID（英文逗号分隔）：'),before)
-    email=name(input('用户标识：').strip())
-    gib=bounded_int(input('总流量 GiB（0 不限）：').strip(),0,1000000)
-    days=bounded_int(input('有效天数（0 永久）：').strip(),0,36500)
-    reset=input('流量重置 [never/daily/weekly/monthly]（默认 never）：').strip() or 'never'
-    day=bounded_int(input('每月重置日 [1～28]：').strip(),1,28) if reset=='monthly' else 1
+    ids=pick(ask('授权入站 ID（英文逗号分隔）：'),before)
+    email=name(ask('用户标识：').strip())
+    gib=bounded_int(ask('总流量 GiB（0 不限）：').strip(),0,1000000)
+    days=bounded_int(ask('有效天数（0 永久）：').strip(),0,36500)
+    reset=ask('流量重置 [never/daily/weekly/monthly]（默认 never）：').strip() or 'never'
+    day=bounded_int(ask('每月重置日 [1～28]：').strip(),1,28) if reset=='monthly' else 1
     body=payload(email,ids,[before[i]['protocol'] for i in ids],gib,days,reset,day)
     print('【计划】用户 '+email+'；授权 ID '+','.join(map(str,ids))+'；配额 '+str(gib)+' GiB；有效 '+str(days)+' 天；重置 '+reset+'。0 表示不限。')
     print('只在可重装测试 VPS 使用；禁止并行面板修改。不会启用入站。')
-    if input('备份并创建初始客户端？[YES]：').strip()!='YES':
+    if ask('备份并创建初始客户端？[YES]：').strip()!='YES':
         print('[取消] 未写入。')
         return
     with drafts.lock():
@@ -327,6 +328,7 @@ def client_create():
         except BaseException:
             print('[中止] 可能部分写入，检查私有状态与 SQLite 快照；不自动重试或删除。')
             raise
+    return True
 
 
 def ready(api,state,enabled):
@@ -400,8 +402,9 @@ def activate(api,state):
     print('[完成] 仅所选入站已启用；仍排除订阅。监听存在不证明认证或实际连接成功。')
 
 
-def inbound_activate():
-    if input('模式 [1 半自动指引/2 启用已授权入站]（默认 1）：').strip()!='2':
+def inbound_activate(*, ask=None):
+    ask = input if ask is None else ask
+    if ask('模式 [1 半自动指引/2 启用已授权入站]（默认 1）：').strip()!='2':
         manual()
         return
     api=drafts.API(drafts.private_record())
@@ -412,7 +415,7 @@ def inbound_activate():
     show_catalog({i:rows[i] for i in state['ids']})
     print('将启用上述入站，其他入站保持禁用。可能触发 Xray 重载；仅用于测试机。')
     print('请先确认防火墙、云安全组、目标证书和 REALITY 目标。不会发布订阅。')
-    if input('备份并启用？[YES]：').strip()!='YES':
+    if ask('备份并启用？[YES]：').strip()!='YES':
         print('[取消] 未写入。')
         return
     with drafts.lock():
@@ -423,3 +426,4 @@ def inbound_activate():
         except BaseException:
             print('[中止] 可能已有部分入站启用；查看记录和备份，人工处理，不自动回滚或重试。')
             raise
+    return True

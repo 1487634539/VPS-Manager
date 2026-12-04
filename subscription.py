@@ -189,8 +189,9 @@ def configure(api,info,patch,before):
     print('[成功] 本地 HTTPS 订阅设置已验证，尚未发布任何入站。')
 
 
-def subscription_setup():
-    choice=input('模式 [1 半自动指引/2 自动配置本地预览]（默认 1）：').strip() or '1'
+def subscription_setup(*, ask=None):
+    ask = input if ask is None else ask
+    choice=ask('模式 [1 半自动指引/2 自动配置本地预览]（默认 1）：').strip() or '1'
     if choice=='1':
         preview()
         return
@@ -201,21 +202,21 @@ def subscription_setup():
     if os.path.lexists(STATE):
         raise SubscriptionError('已有订阅操作记录，禁止重复写入。')
     state,rows=state_ready(api)
-    domain=certificate.domain_name(input('独立订阅证书域名：'))
+    domain=certificate.domain_name(ask('独立订阅证书域名：'))
     node_domains={certificate.domain_name(r['shareAddr']) for r in rows.values()}
     if domain in node_domains|{info['domain']}:
         raise SubscriptionError('订阅域名须与面板及节点域名独立。')
     folder=certificate.CONFIG/'live'/domain
     if not certificate.inspect_pair(folder,domain)['valid']:
         raise SubscriptionError('订阅证书无效。')
-    title=input('订阅标题（如 JapanVps）：').strip()
+    title=ask('订阅标题（如 JapanVps）：').strip()
     template=routing(node_domains|{domain,info['domain']})
     patch=settings_patch(domain,title,folder,template,secrets.token_hex(16))
     before=read_settings(api)
     prepare_settings(before,patch,info)
     print('【计划】独立订阅域名：'+domain+'；HTTPS 127.0.0.1:2096；Mihomo；PROXY/AUTO/FALLBACK；DNS 分流。')
     print('备份后整表更新并重启 x-ui，可能短暂中断测试节点。所有入站仍排除订阅，不开放公网。')
-    if input('仅在可重装测试机确认写入并重启？[YES]：').strip()!='YES':
+    if ask('仅在可重装测试机确认写入并重启？[YES]：').strip()!='YES':
         print('[取消] 未写入。')
         return
     with drafts.lock():
@@ -228,6 +229,7 @@ def subscription_setup():
         except BaseException:
             print('[中止] 配置可能已保存或服务重启失败；保留状态及备份，不自动重试或恢复。')
             raise
+    return True
 
 
 def expected_proxies(rows,record,ids):

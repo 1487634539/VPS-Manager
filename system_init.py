@@ -346,10 +346,11 @@ def ensure_fresh(role):
         raise InitError('预检未通过，未开始初始化。')
 
 
-def system_init():
+def system_init(*, ask=None):
+    ask = input if ask is None else ask
     print('【系统初始化】仅适用于无已有代理服务的 Debian 12/13。')
     role = {'1': 'master', '2': 'node', '3': 'existing'}.get(
-        input('角色 [1 新主/2 新从/3 已有服务器]（默认 3）：').strip() or '3')
+        ask('角色 [1 新主/2 新从/3 已有服务器]（默认 3）：').strip() or '3')
     if role is None:
         raise InitError('无效角色。')
     if role == 'existing':
@@ -357,9 +358,9 @@ def system_init():
         print('[跳过] 已有服务器只允许预检，本模块不修改已有服务器。')
         return
     ensure_fresh(role)
-    zone = input('系统时区（默认 Asia/Shanghai）：').strip() or 'Asia/Shanghai'
-    size = check_swap_size(int(input('Swap 大小 MiB（默认 512，0 跳过）：').strip() or '512'))
-    bbr = input('配置 BBR + fq？[Y/n]：').strip().lower()
+    zone = ask('系统时区（默认 Asia/Shanghai）：').strip() or 'Asia/Shanghai'
+    size = check_swap_size(int(ask('Swap 大小 MiB（默认 512，0 跳过）：').strip() or '512'))
+    bbr = ask('配置 BBR + fq？[Y/n]：').strip().lower()
     if bbr not in ('', 'y', 'n'):
         raise InitError('请输入 Y 或 n。')
     p = plan(zone, size, bbr != 'n')
@@ -371,7 +372,7 @@ def system_init():
     print('Swap：' + {'create': f'创建 {size} MiB', 'skip': '跳过',
                        'active': '保留现有活动 Swap', 'configured': '保留现有 fstab 配置'}[p['swap']])
     print('不修改 SSH、防火墙、DNS 或代理配置；不进行全量系统升级。APT 可能更新所需依赖并启动包自带服务。')
-    if input('执行初始化？[输入 YES 确认；其他取消]：').strip() != 'YES':
+    if ask('执行初始化？[输入 YES 确认；其他取消]：').strip() != 'YES':
         print('[取消] 未执行初始化。')
         return
     if os.geteuid() != 0:
@@ -394,3 +395,4 @@ def system_init():
             print('[中止] 初始化未完整结束；已成功的 APT、时区等步骤不会整体回滚。修复后可重跑预检。')
             raise
     print('[完成] 初始化操作结束。请查看上述跳过、警告和待验证项；未安装 3X-UI。')
+    return True

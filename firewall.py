@@ -278,9 +278,10 @@ def firewall_rollback():
     rollback()
 
 
-def firewall():
+def firewall(*, ask=None):
+    ask = input if ask is None else ask
     print('【防火墙试运行】仅适用通过预检的新服务器，不修改开机规则。')
-    if input('模式 [1 预览/2 试运行]（默认 1）：').strip() != '2':
+    if ask('模式 [1 预览/2 试运行]（默认 1）：').strip() != '2':
         print(render({22}))
         print('[预览] SSH 22 仅示例。实际试运行将重新检测 SSH 端口。')
         return
@@ -291,7 +292,7 @@ def firewall():
     print(rules)
     print('【重要】保留当前 SSH 会话，确认可用云控制台；新 SSH 登录成功后才保留规则。')
     print('未确认将在约 180 秒后删除本工具表。仅保护运行时，不写开机规则。')
-    if input('开始试运行？[输入 YES 确认]：').strip() != 'YES':
+    if ask('开始试运行？[输入 YES 确认]：').strip() != 'YES':
         print('[取消] 未加载规则。')
         return
     with locked():
@@ -337,6 +338,7 @@ def firewall():
             print('[成功] 已加载独立表；回滚计时中。')
             print('在新的 SSH 连接（禁止复用旧连接）执行 vps-manager firewall-keep。')
             print('不确认则自动移除；可用 vps-manager firewall-rollback 提前移除。')
+            return True
 
 
 def firewall_keep():

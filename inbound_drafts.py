@@ -316,8 +316,9 @@ def preview():
     print('不创建用户、不启用监听、不重启现有服务。')
 
 
-def inbound_drafts():
-    choice=input('模式 [1 预览/半自动指引/2 自动创建禁用入站]（默认 1）：').strip() or '1'
+def inbound_drafts(*, ask=None):
+    ask = input if ask is None else ask
+    choice=ask('模式 [1 预览/半自动指引/2 自动创建禁用入站]（默认 1）：').strip() or '1'
     if choice=='1':
         preview()
         return
@@ -328,9 +329,9 @@ def inbound_drafts():
         raise InboundError('已有初始化记录，需人工核对；禁止自动重试。')
     api=API(info)
     guard(api)
-    prefix=validate_prefix(input('节点名称前缀（如 JapanVps）：').strip())
-    domain=certificate.domain_name(input('节点证书域名：'))
-    target=certificate.domain_name(input('已验证适用的 REALITY 目标域名（不带端口）：'))
+    prefix=validate_prefix(ask('节点名称前缀（如 JapanVps）：').strip())
+    domain=certificate.domain_name(ask('节点证书域名：'))
+    target=certificate.domain_name(ask('已验证适用的 REALITY 目标域名（不带端口）：'))
     folder=certificate.CONFIG/'live'/domain
     if not certificate.inspect_pair(folder,domain)['valid']:
         raise InboundError('节点证书有效期检查失败。')
@@ -339,7 +340,7 @@ def inbound_drafts():
     preview()
     print('节点前缀：'+prefix+'；节点域名：'+domain+'；REALITY 目标：'+target+':443。')
     print('目标适配性及真实协议连接未验证。请只在可重装测试 VPS 使用；停止并行面板操作。')
-    if input('确认备份并创建 4 条禁用入站？[YES]：').strip()!='YES':
+    if ask('确认备份并创建 4 条禁用入站？[YES]：').strip()!='YES':
         print('[取消] 未写入。')
         return
     with lock():
@@ -357,3 +358,4 @@ def inbound_drafts():
             print('[中止] 可能已部分写入；查看私有初始化记录及备份。不会自动删除或重试。')
             raise
     print('[完成] 四条入站均已按禁用态回读。尚未启用、创建客户端或配置订阅。')
+    return True

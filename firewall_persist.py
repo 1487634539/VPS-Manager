@@ -143,14 +143,15 @@ def candidate():
                               'ssh_digest':ssh_config_digest(),'script':str(SCRIPT)})
 
 
-def persist_enable():
+def persist_enable(*, ask=None):
+    ask = input if ask is None else ask
     print('【防火墙开机持久化】仅新服务器；需要可用云控制台。')
     with fw.locked():
         plan=candidate()
     print('SSH 端口：'+','.join(map(str,plan['ssh_ports'])))
     print('只保存独立开机服务，不重新加载现有规则，不自动重启 VPS。')
     print('重启前务必确认控制台可用；本版不提供重启后的限时自动回滚。')
-    if input('确认保存并启用开机任务？[YES]：').strip()!='YES':
+    if ask('确认保存并启用开机任务？[YES]：').strip()!='YES':
         print('[取消] 未启用。')
         return
     with fw.locked():
@@ -166,6 +167,7 @@ def persist_enable():
         if fw.checked(['systemctl','is-enabled',NAME])!='enabled':
             raise fw.FirewallError('开机启用回读失败。')
     print('[成功] 开机任务已启用，运行规则未重载。重启验收尚未完成。')
+    return True
 
 
 def boot_apply():

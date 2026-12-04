@@ -269,9 +269,10 @@ def lock():
         yield
 
 
-def install_panel():
+def install_panel(*, ask=None):
+    ask = input if ask is None else ask
     print('【3X-UI 固定版本安装】'+TAG+'；仅新服务器。')
-    mode=input('模式 [1 自动安装/2 半自动指引/3 退出]（默认 2）：').strip() or '2'
+    mode=ask('模式 [1 自动安装/2 半自动指引/3 退出]（默认 2）：').strip() or '2'
     if mode=='2':
         manual()
         return
@@ -280,7 +281,7 @@ def install_panel():
     if mode!='1':
         raise PanelError('无效模式。')
     arch=guard()
-    domain=certificate.domain_name(input('面板证书域名：'))
+    domain=certificate.domain_name(ask('面板证书域名：'))
     folder=certificate.CONFIG/'live'/domain
     if not certificate.inspect_pair(folder,domain)['valid']:
         raise PanelError('证书无效，停止。')
@@ -289,7 +290,7 @@ def install_panel():
     print('不运行官方自动安装脚本，不安装 Fail2ban，不修改防火墙或现有代理。')
     print('管理 API Token 将保存至 root 私有 JSON；CLI 设置密码时上游要求命令参数，安装期间不能有不可信本地用户。')
     print('暂不开放公网面板，先经 SSH 隧道访问。订阅专用证书、自动重载和节点部署尚未配置。')
-    if input('仅在可重装测试机执行？[YES]：').strip()!='YES':
+    if ask('仅在可重装测试机执行？[YES]：').strip()!='YES':
         print('[取消] 未安装。')
         return
     with lock():
@@ -365,3 +366,4 @@ def install_panel():
     print('本地访问：HTTPS '+domain+':2053（使用 SSH 隧道及正确域名/SNI）。')
     print('管理员凭据、随机路径及 API Token 仅在 '+str(RESULT)+'（0600）中查看，不要发送给他人。')
     print('公网管理、独立订阅证书及续签重载未配置。')
+    return True

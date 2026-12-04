@@ -173,7 +173,8 @@ def unit_contents(script):
     return {NAME+'.service':service,NAME+'.timer':timer}
 
 
-def reload_enable():
+def reload_enable(*, ask=None):
+    ask = input if ask is None else ask
     cert.root_required()
     units=unit_contents(SCRIPT)
     if os.path.lexists(STATE) or any(os.path.lexists(UNITDIR/k) for k in units):
@@ -181,7 +182,7 @@ def reload_enable():
     print('【启用证书变更自动重启】仅新装隔离测试面板。')
     print('每约 15 分钟检查绑定证书；变化时重启 x-ui，可能中断所有节点。现有续签任务保持不变。')
     print('先验证当前面板、订阅和端口；本版不自动接管公网面板或已有服务器。')
-    if input('确认启用？[YES]：').strip()!='YES':
+    if ask('确认启用？[YES]：').strip()!='YES':
         print('[取消]')
         return
     with cert.locked(), drafts.lock():
@@ -201,6 +202,7 @@ def reload_enable():
         if cert.ok(['systemctl','is-active',NAME+'.timer'])!='active':
             raise ReloadError('自动重载定时器未激活。')
     print('[成功] 已启用独立检查定时器；没有立即重启 x-ui。')
+    return True
 
 
 def reload_status():

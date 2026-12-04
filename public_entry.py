@@ -213,20 +213,21 @@ def publish(ip,context):
         raise
 
 
-def public_publish():
-    mode=input('模式 [1 半自动指引/2 发布公网订阅]（默认 1）：').strip() or '1'
+def public_publish(*, ask=None):
+    ask = input if ask is None else ask
+    mode=ask('模式 [1 半自动指引/2 发布公网订阅]（默认 1）：').strip() or '1'
     if mode=='1':
         print('管理面板继续使用 SSH 隧道；公网订阅发布步骤见 docs/公网订阅入口.md。')
         print('不要直接公开回环管理端口，不要将订阅凭据发给他人。')
         return
     if mode!='2':
         raise PublicError('无效模式。')
-    ip=public_ip(input('本机实际公网 IPv4：').strip())
+    ip=public_ip(ask('本机实际公网 IPv4：').strip())
     context=guard(ip)
     print('【计划】'+context[0]+':2096 → 127.0.0.1:2096，TLS 原样透传。')
     print('公开原生订阅服务的所有路由，不公开管理面板；后端看到共享源地址，原生 IP 限流为共享限流。')
     print('初始用户必须已获授权并完成订阅排除设置。只用于隔离测试 VPS。')
-    if input('确认公网发布？[YES]：').strip()!='YES':
+    if ask('确认公网发布？[YES]：').strip()!='YES':
         print('[取消] 未创建服务。')
         return
     with cert.locked(),drafts.lock():
@@ -235,6 +236,7 @@ def public_publish():
         publish(ip,context)
     print('[成功] 本机公网接口 TLS 转发及订阅权限检查通过；未验证外部网络可达。')
     print('请从另一网络使用真实订阅链接导入客户端；不要公开 Sub ID。')
+    return True
 
 
 def public_status():

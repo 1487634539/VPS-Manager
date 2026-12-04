@@ -246,25 +246,26 @@ def certbot_run(args):
     ok(args, timeout=900)
 
 
-def cert_issue():
+def cert_issue(*, ask=None, secret=None):
+    ask = input if ask is None else ask
     print('【新服务器证书申请】现有 acme.sh/Certbot 不接管。')
-    method = input('验证方式 [1 HTTP-01/2 Cloudflare DNS-01/3 手动指引]（默认 1）：').strip() or '1'
+    method = ask('验证方式 [1 HTTP-01/2 Cloudflare DNS-01/3 手动指引]（默认 1）：').strip() or '1'
     if method == '3':
         print('手动模式：在 3X-UI SSL 管理或既有 ACME 工具中申请独立域名证书。HTTP-01 需公网 TCP80 可达；手动 DNS-01 按 CA 提示添加 TXT，不能保证无人值守续签。申请后用 cert-check 检查，不上传私钥。')
         return
     if method not in ('1','2'):
         raise CertError('无效验证方式。')
     method = 'http' if method=='1' else 'dns'
-    domain = domain_name(input('证书域名：'))
+    domain = domain_name(ask('证书域名：'))
     issuance_guard(domain)
-    email = input('ACME 联系邮箱：').strip()
-    dry_choice = input('申请类型 [1 测试签发（不保存正式证书）/2 正式签发]（默认 1）：').strip() or '1'
+    email = ask('ACME 联系邮箱：').strip()
+    dry_choice = ask('申请类型 [1 测试签发（不保存正式证书）/2 正式签发]（默认 1）：').strip() or '1'
     if dry_choice not in ('1','2'):
         raise CertError('无效申请类型。')
     dry = dry_choice=='1'
     expected = ''
     if method == 'http':
-        expected = input('域名应解析的公网 IP（IPv4/IPv6 用英文逗号分隔）：').strip()
+        expected = ask('域名应解析的公网 IP（IPv4/IPv6 用英文逗号分隔）：').strip()
         http_dns(domain,expected)
     cred = CREDS/(domain+'.ini')
     issue_args(domain,email,method,dry,cred)
@@ -274,14 +275,14 @@ def cert_issue():
         print('公网 TCP80 必须可达，DNS 不能指向其他主机；本地检查不能验证公网入站。')
     else:
         print('使用限制到目标 Zone 的 DNS Edit（以及必要的 Zone Read）Token。正式签发将以 0600 保存 Token 供无人值守续签；测试仅临时保存。')
-    if input('执行上述计划？[YES]：').strip()!='YES':
+    if ask('执行上述计划？[YES]：').strip()!='YES':
         print('[取消] 未执行签发。')
         return
     token = None
     if method=='dns':
         if not sys.stdin.isatty():
             raise CertError('请在交互式终端输入 Token。')
-        token = getpass.getpass('Cloudflare API Token（不回显）：').strip()
+        token = (secret or getpass.getpass)('Cloudflare API Token（不回显）：').strip()
         if not re.fullmatch(r'[A-Za-z0-9_-]{20,200}',token):
             raise CertError('Token 格式不正确。')
     with locked():
@@ -298,11 +299,12 @@ def cert_issue():
             certbot_run(issue_args(domain,email,method,dry,path))
         if dry:
             print('[成功] CA 测试签发完成；未生成正式可用证书。')
-            return
+            return True
         result = show_pair(CONFIG/'live'/domain,domain)
         if not result['valid']:
             raise CertError('签发后的有效期检查失败。')
         print('[成功] 正式证书文件已检查。请在面板中绑定路径；尚未配置定时续签或服务重载。')
+        return True
 
 
 def renew_args(domain=None, dry=False):
@@ -314,16 +316,18 @@ def renew_args(domain=None, dry=False):
     return args
 
 
-def cert_renew_test():
-    domain = domain_name(input('本工具管理的证书域名：'))
+def cert_renew_test(*, ask=None):
+    ask = input if ask is None else ask
+    domain = domain_name(ask('本工具管理的证书域名：'))
     if not (CONFIG/'renewal'/(domain+'.conf')).is_file():
         raise CertError('没有本工具管理的续签记录；不会操作原有证书。')
-    if input('执行 CA 测试续签？[YES]：').strip()!='YES':
+    if ask('执行 CA 测试续签？[YES]：').strip()!='YES':
         print('[取消]')
         return
     with locked():
         certbot_run(renew_args(domain,True))
     print('[成功] 测试续签完成；没有替换生产证书，没有重载服务。')
+    return True
 
 
 def unit_contents():
@@ -333,14 +337,15 @@ def unit_contents():
     return {UNIT+'.service':service,UNIT+'.timer':timer}
 
 
-def cert_timer():
+def cert_timer(*, ask=None):
+    ask = input if ask is None else ask
     root_required()
     records = sorted((CONFIG/'renewal').glob('*.conf'))
     if not records:
         raise CertError('没有本工具管理的证书，不能启用续签任务。')
     print('【续签定时器】每天 03:00、15:00（服务器时区），随机延迟最多 30 分钟。Certbot 仅对到期窗口内证书续签。')
     print('仅管理独立目录下的证书；不会自动重启 x-ui。证书更新后需手动检查服务加载状态。建议先逐个执行 cert-renew-test。')
-    if input('安装并启用独立续签定时器？[YES]：').strip()!='YES':
+    if ask('安装并启用独立续签定时器？[YES]：').strip()!='YES':
         print('[取消]')
         return
     with locked():
@@ -360,3 +365,4 @@ def cert_timer():
     print('[成功] 独立续签定时器 active；不代表 CA 续签已成功。')
     print('检查：systemctl list-timers '+UNIT+'.timer')
     print('日志：journalctl -u '+UNIT+'.service')
+    return True
