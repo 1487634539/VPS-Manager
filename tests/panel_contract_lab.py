@@ -450,6 +450,33 @@ def reset_delete_lifecycle(master,worker,local,one,selected,server):
     print('LIVE complete cross-node client deletion and denial: passed',flush=True)
 
 
+def outage_lifecycle(master,worker,local,one,server):
+    global STAGE
+    STAGE='actual worker management outage and recovery'
+    before=synchronized(master,worker)
+    # Stop only the disposable panel process, not its Xray child.
+    # This simulates an unresponsive management API, not packet loss.
+    pw=before['au']['labglobal']['client']['password']
+    prior=usage(master,'labglobal')
+    os.kill(worker.process.pid,signal.SIGSTOP)
+    try:
+        try:
+            cluster.capture(master.api,worker.api,lab=True)
+        except (inv.InventoryError,users.UserError,cluster.ClusterError,registration.nodes.NodeError):
+            pass
+        else:
+            raise RuntimeError('unresponsive worker accepted by cluster guard')
+        # Local data plane must remain available.
+        trojan(master,local,pw,server,allowed=True)
+    finally:
+        os.kill(worker.process.pid,signal.SIGCONT)
+    after=synchronized(master,worker,timeout=90)
+    check(cluster.baseline(after)==cluster.baseline(before),'outage recovery altered configuration')
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,'labglobal',prior+2*len(PAYLOAD))
+    print('LIVE unresponsive management API blocked writes, recovered unchanged: passed',flush=True)
+
+
 def exercise(master,worker,server):
     global STAGE
     STAGE='create two disabled worker inbounds'
@@ -554,6 +581,7 @@ def exercise(master,worker,server):
     data_plane(master,worker,local,one,selected,after,server)
     lifecycle(master,worker,local,one,selected,server)
     reset_delete_lifecycle(master,worker,local,one,selected,server)
+    outage_lifecycle(master,worker,local,one,server)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)
     master.request('nodes/setEnable/'+str(ident),{'enable':False})

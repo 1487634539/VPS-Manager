@@ -72,7 +72,7 @@ def udp_port():
         return sock.getsockname()[1]
 
 
-def fixture(p,protocol,decoy):
+def fixture(p,protocol,decoy,*,email='labclient'):
     pair=keys(p) if protocol=='vless' else ('a'*43,'b'*43)
     short=secrets.token_hex(8)
     body=next(x for x in lab.drafts.payloads('Lab',lab.DOMAIN,'target.lab.test',p.folder,pair,short)
@@ -85,12 +85,12 @@ def fixture(p,protocol,decoy):
     row=p.request('inbounds/add',body)
     ident=lab.inv.integer(row['id'],1)
     p.request('inbounds/setEnable/'+str(ident),{'enable':False})
-    record=lab.boot.payload('labclient',[ident],[protocol],1,0,'never',1)
+    record=lab.boot.payload(email,[ident],[protocol],1,0,'never',1)
     before=lab.users.snapshot(p.user)
-    p.user.write('add','labclient',record)
-    lab.users.verify_change(p.user,before,'labclient','add',record['client'],[ident],None)
+    p.user.write('add',email,record)
+    lab.users.verify_change(p.user,before,email,'add',record['client'],[ident],None)
     p.request('inbounds/setEnable/'+str(ident),{'enable':True})
-    actual=p.user.read('detail','labclient')['client']
+    actual=p.user.read('detail',email)['client']
     proxy={'name':'LAB','type':{'hysteria':'hysteria2'}.get(protocol,protocol),
            'server':'127.0.0.1','port':dest_port,'udp':True}
     if protocol=='vless':
@@ -205,6 +205,84 @@ def exercise(p,protocol,binary,server):
         print('LIVE MIHOMO '+protocol+': authentication, denial, disable/enable, traffic passed',flush=True)
 
 
+def with_credentials(proxy,record,protocol):
+    out=dict(proxy)
+    if protocol in ('vless','tuic'):
+        out['uuid']=record['uuid']
+    if protocol in ('tuic','trojan'):
+        out['password']=record['password']
+    if protocol=='hysteria':
+        out['password']=record['auth']
+    return out
+
+
+def cross_node(master,worker,protocol,binary,server):
+    global STAGE
+    STAGE='cross-node fixture'
+    # Both sides have an independent, real protocol listener and initial account.
+    with contextlib.ExitStack() as stack:
+        fixtures=[]
+        for p,email in ((master,'labmaster'),(worker,'labworker')):
+            decoy=lab.port()
+            args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),
+                  '-cert',p.folder/'fullchain.pem','-key',p.folder/'privkey.pem',
+                  '-tls1_3','-alpn','h2,http/1.1','-www','-groups','X25519:P-256']
+            proc=stack.enter_context(process(args,p.env,p.folder))
+            ready(proc,decoy)
+            fixtures.append(fixture(p,protocol,decoy,email=email))
+        (local,mp),(wi,wp)=fixtures
+        tag=next(r['tag'] for r in worker.api.get('inbounds/options') if r['id']==wi)
+        plan=lab.registration.prepare(master.api,worker.api,[tag])
+        body={'name':'lab-edge','remark':'','scheme':'https','address':'127.0.0.1',
+              'port':worker.port,'basePath':'/'+worker.path+'/','apiToken':worker.token,
+              'enable':True,'allowPrivateAddress':True,'tlsVerifyMode':'pin',
+              'pinnedCertSha256':worker.pin,'inboundSyncMode':'selected','inboundTags':[tag],
+              'outboundTag':''}
+        node=master.request('nodes/add',body)['id']
+        lab.registration.verify_sync(master.api,worker.api,plan,node,'lab-edge',allow_lab=True)
+        before=lab.synchronized(master,worker)
+        target=sorted([local,before['mapping'][wi]])
+        STAGE='cross-node authorized and unauthorized users'
+        fetch(master,binary,mp,server,allowed=True)
+        local_record=before['au']['labmaster']['client']
+        fetch(worker,binary,with_credentials(wp,local_record,protocol),server,allowed=False)
+        fetch(worker,binary,wp,server,allowed=True)
+        email='labshared'
+        body=lab.boot.payload(email,target,[protocol],1,0,'never',1)
+        body['client']['totalGB']=640*1024
+        lab.cluster.precheck(before,email,'add',body['client'],target)
+        after=lab.cluster.mutations(master.user,before,email,'add',body['client'],target,
+            lambda o,e,t:lab.cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+        record=after['au'][email]['client']
+        m=with_credentials(mp,record,protocol)
+        w=with_credentials(wp,record,protocol)
+        STAGE='cross-node shared traffic accumulation'
+        fetch(master,binary,m,server,allowed=True)
+        size=len(lab.PAYLOAD)
+        first=lab.await_usage(master,email,size)
+        lab.check(first<size+16*1024,'local count exceeded expected traffic')
+        fetch(worker,binary,w,server,allowed=True)
+        second=lab.await_usage(master,email,2*size)
+        lab.check(second<2*size+32*1024,'cross-node count exceeded expected traffic')
+        fetch(worker,binary,w,server,allowed=True)
+        third=lab.await_usage(master,email,3*size)
+        lab.check(third<3*size+48*1024,'combined count exceeded expected traffic')
+        STAGE='cross-node eventual quota denial'
+        deadline=time.monotonic()+75
+        while True:
+            try:
+                fetch(master,binary,m,server,allowed=False)
+                fetch(worker,binary,w,server,allowed=False)
+                break
+            except RuntimeError:
+                if time.monotonic()>=deadline:
+                    raise
+                time.sleep(2)
+        fetch(master,binary,mp,server,allowed=True)
+        fetch(worker,binary,wp,server,allowed=True)
+        print('LIVE MIHOMO CROSS '+protocol+': authorization isolation and shared quota passed',flush=True)
+
+
 def main():
     global STAGE
     lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
@@ -225,8 +303,12 @@ def main():
         unpack=root/'unpack'
         unpack.mkdir()
         source=lab.panel.unpack(archive,unpack)
-        with lab.origin() as server,lab.LabPanel(source,root/'panel',env,server.server_address[1]) as p:
-            exercise(p,sys.argv[1],binary,server)
+        with lab.origin() as server:
+            with lab.LabPanel(source,root/'panel',env,server.server_address[1]) as p:
+                exercise(p,sys.argv[1],binary,server)
+            with lab.LabPanel(source,root/'master',env,server.server_address[1]) as master, \
+                 lab.LabPanel(source,root/'worker',env,server.server_address[1]) as worker:
+                cross_node(master,worker,sys.argv[1],binary,server)
 
 
 if __name__=='__main__':

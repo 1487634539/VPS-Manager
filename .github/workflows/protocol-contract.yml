@@ -15,7 +15,7 @@ permissions:
 jobs:
   protocol:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 9
     strategy:
       fail-fast: false
       matrix:
