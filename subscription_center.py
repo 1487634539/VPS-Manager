@@ -444,17 +444,89 @@ def renew_check():
         stop_service()
         activate(cfg,state)
 
+
+def private_file_ok(path):
+    """Only root-owned regular files without group/other access are acceptable."""
+    st=path.lstat()
+    return stat.S_ISREG(st.st_mode) and st.st_uid==0 and not (st.st_mode & 0o077)
+
+def audit():
+    """Read-only deployment audit; never logs credentials, URLs or user identifiers."""
+    with locked():
+        if not os.path.lexists(CONFIG):
+            print('[诊断] 尚未配置在线订阅中心；没有执行任何写入。')
+            return False
+        cfg=load()
+        state=state_for(cfg)
+        folder=folder_for(cfg,state)
+        checks=[]
+        def check(title,operation):
+            try:
+                result=operation()
+                checks.append((title,'通过',result if isinstance(result,str) else ''))
+            except Exception:
+                # Exceptions may contain remote responses or private paths.
+                checks.append((title,'失败','请检查对应服务和私有配置；详细内容不在诊断中输出'))
+        def private_files():
+            require(private_file_ok(CONFIG) and private_file_ok(STATE),
+                    '私有文件权限不符合要求。')
+            for directory in (ROOT,ROOT.parent):
+                st=directory.lstat()
+                require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and
+                        not st.st_mode&0o077,'私有目录权限不符合要求。')
+        def certificates():
+            current=cert_digest(folder,cfg['domain'])
+            require(current==state.get('cert_digest'),'证书摘要未匹配。')
+        def service_state():
+            active=is_active()
+            timer=is_active(RENEW+'.timer')
+            require((state['phase']=='verified' and active and timer) or
+                    (state['phase']=='stopped' and not active and not timer),
+                    '订阅中心运行状态和管理记录不一致。')
+        def upstream():
+            first=center.capture(cfg)
+            second=center.capture(cfg)
+            require(center.signature(first)==center.signature(second),
+                    '两次授权快照不一致。')
+            passed=0
+            for email,entry in cfg['accounts'].items():
+                center.authorized_nodes(cfg,second,email,entry)
+                passed+=1
+            return '已核验账号 '+str(passed)+' / '+str(len(cfg['accounts']))
+        check('私有配置与目录权限',private_files)
+        check('证书有效性及摘要',certificates)
+        check('systemd 单元和附加配置',lambda:(
+            ensure_units(folder),
+            require(call('show',NAME+'.service','--property=FragmentPath','--value')
+                    ==str(UNITS/(NAME+'.service')) and
+                    not call('show',NAME+'.service','--property=DropInPaths','--value'),
+                    '单元路径或附加配置异常。')))
+        check('服务与证书定时器状态',service_state)
+        if state['phase']=='verified' and is_active():
+            check('本机 HTTPS 与无效 Token 拒绝',lambda:tls_probe(cfg,attempts=1))
+        else:
+            checks.append(('本机 HTTPS 与无效 Token 拒绝','跳过','订阅中心未运行'))
+        check('真实主从拓扑与账号授权',upstream)
+        print('【在线订阅中心只读诊断】')
+        print('主从面板数：'+str(len(cfg['panels']))+'；已签发账号数：'+str(len(cfg['accounts'])))
+        for name,result,note in checks:
+            print('['+result+'] '+name+('：'+note if note else ''))
+        success=all(result!='失败' for _,result,_ in checks)
+        print('[完成] '+('本机诊断项目全部通过。' if success else '存在未通过项目；未执行修复或写入。'))
+        print('[提示] 本机诊断不等于真实公网、生产客户端、负载及故障切换验收。')
+        return success
+
 def menu():
     while True:
-        print('\n【在线订阅中心（测试）】\n1. 初始化并启动\n2. 查看状态\n3. 为用户签发订阅Token\n4. 轮换Token\n5. 吊销Token\n6. 更新面板连接/地区\n7. 停止服务\n8. 恢复当前配置\n0. 返回')
+        print('\n【在线订阅中心（测试）】\n1. 初始化并启动\n2. 查看状态\n3. 为用户签发订阅Token\n4. 轮换Token\n5. 吊销Token\n6. 更新面板连接/地区\n7. 停止服务\n8. 恢复当前配置\n9. 一键只读诊断\n0. 返回')
         choice=input('请选择：').strip()
         if choice=='0':
             return
         if choice in ('3','4','5'):
             email=boot.name(input('用户标识：').strip())
             change_account(email,{'3':'issue','4':'rotate','5':'revoke'}[choice])
-        elif choice in ('1','2','6','7','8'):
-            {'1':setup,'2':status,'6':reconfigure,'7':stop,'8':resume}[choice]()
+        elif choice in ('1','2','6','7','8','9'):
+            {'1':setup,'2':status,'6':reconfigure,'7':stop,'8':resume,'9':audit}[choice]()
         else:
             print('无效选项。')
 
