@@ -93,7 +93,9 @@ def cluster_exercise(master,edge,origin):
     lab.registration.verify_sync(master.api,edge.api,plan,ident,'join-edge',allow_lab=True)
     c=lab.cluster.capture(master.api,edge.api,lab=True)
     mi=c['peers'][0]['mapping'][wi]
+    print('LIVE empty worker registered; testing master-authored flags',flush=True)
     c=transition.enable_one(master.api,edge.api,c,wi,mi,lab=True)
+    print('LIVE master-authored flags verified on both panels',flush=True)
     lab.check(not c['peers'][0]['worker'][2] and not c['peers'][0]['worker'][1][excluded]['enable'],
               'empty activation changed user or unrelated inbound')
     target=sorted([local,mi])

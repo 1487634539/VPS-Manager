@@ -63,7 +63,7 @@ def validate(p):
     require(p['role']=='master' or (p['role']=='node' and 'options' in p),'只允许全新主服务器或新从服务器准备。')
     if 'options' in p:
         o=p['options']
-        require(isinstance(o,dict) and set(o) in (OPTIONS,OPTIONS|{'worker_master_ip'},OPTIONS|{'worker_master_ip','worker_reload'}),'部署选项不完整。')
+        require(isinstance(o,dict) and OPTIONS<=set(o)<=OPTIONS|{'worker_master_ip','worker_reload','center_proxy'} and ('worker_reload' not in o or 'worker_master_ip' in o),'部署选项不完整。')
         peer=fw.checked_panel_peer(o.get('worker_master_ip',''))
         require(type(o.get('worker_reload',False)) is bool and (not o.get('worker_reload') or bool(peer)),
                 '从机重载要求已指定受限管理入口。')
@@ -73,6 +73,8 @@ def validate(p):
                 and re.fullmatch(registry.REGION,o['region']),'部署模式或地区无效。')
         require(all(type(o[k]) is bool for k in ('center','center_public','publish_auto')),'订阅选项无效。')
         require(not o['center_public'] or o['center'],'公网订阅中心必须先选择部署中心。')
+        require(type(o.get('center_proxy',False)) is bool and (not o.get('center_proxy') or o['center_public']),
+                '反向代理仅允许明确选用公网中心的计划。')
         require(o['mode']!='auto' or (p['cloudflare_mode']=='auto' and p['xui_mode']=='auto'),
                 '全自动模式要求两类 API 自动。')
         require(not (o['center'] or o['publish_auto']) or
@@ -141,6 +143,8 @@ def steps(p):
     result+=['cert-reload']
     if advanced(p)['center']:
         result+=['center-local']
+        if advanced(p).get('center_proxy'):
+            result+=['center-proxy']
     return result+['backup']
 
 
@@ -238,7 +242,7 @@ def collect_plan():
     prefix=drafts.validate_prefix(input('节点名称前缀（同时用作订阅标题）：').strip())
     target=cert.domain_name(input('已验证适用的 REALITY 目标域名：'))
     user=''; selection=[]; quota=days=0; reset='never'; day=1
-    publish=False; center=False; center_public=False; publish_auto=False
+    publish=False; center=False; center_public=False; center_proxy=False; publish_auto=False
     if role=='master':
         user=boot.name(input('初始用户标识：').strip())
         selected=input('授权协议 [vless,hysteria,tuic,trojan]（默认全部）：').strip()
@@ -254,12 +258,14 @@ def collect_plan():
             center=yes_no('部署独立在线订阅中心（2443）？[y/n]（默认 y）：')
             if center:
                 center_public=yes_no('明确允许公网 TCP 2443（须云安全组放行）？[y/n]（默认 n）：','n')
+                if center_public:
+                    center_proxy=choose('公网入口 [1 TLS 反向代理/2 直接监听]（默认 1）：',('1','2'),'1')=='1'
     peer=fw.checked_panel_peer(input('允许直连管理的主服务器公网 IPv4（留空仅准备）：').strip()) if role=='node' and ui=='auto' else ''
     p={'role':role,'cloudflare_mode':cf,'xui_mode':ui,'zone':zone,'ip':ip,'domains':domains,
        'acme':method,'email':email,'staging':staging,'timezone':timezone,'swap':swap,'bbr':bbr,
        'prefix':prefix,'target':target,'user':user,'protocols':[x for x in PROTOCOLS if x in selection],
        'quota':quota,'days':days,'reset':reset,'reset_day':day,'public':publish,
-       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto,'worker_master_ip':peer,'worker_reload':bool(peer)}}
+       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto,'worker_master_ip':peer,'worker_reload':bool(peer),'center_proxy':center_proxy}}
     validate(p)
     init.plan(timezone,swap,bbr)
     return p
@@ -283,6 +289,8 @@ def show_plan(p):
     print('仅测试 VPS；需要云控制台；不修改已有代理服务器。证书及服务真实验收待完成。')
     if advanced(p)['center_public']:
         print('独立中心公开 TCP 2443，云安全组须放行；管理面板仍为回环。')
+        if advanced(p).get('center_proxy'):
+            print('入口采用固定 TLS 透传反向代理：公网2443 → 回环2443，不占用443。')
 
 
 def deploy_plan():
@@ -513,6 +521,8 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
         return publish_authorized(p)
     if step=='center-local':
         return install_local_center(p)
+    if step=='center-proxy':
+        return public.install_center_proxy(p)
     if step=='public':
         return approved_stage(p,public.public_publish,'确认公网发布？[YES]：',{
             '模式 [1 半自动指引/2 发布公网订阅]（默认 1）：':'2',
@@ -647,6 +657,17 @@ def publish_inbound(api,before,i):
     row=before[1][i]
     require(row.get('nodeId') in (None,0) and row.get('enable') is True
             and row.get('excludeFromSub') is True,'待发布入站状态异常。')
+    body=publication_body(row)
+    expected=(before[0],dict(before[1]),before[2])
+    expected[1][i]=dict(row,excludeFromSub=False)
+    daily.decode(daily.response(api,'POST','inbounds/update/'+str(i),body))
+    after=__import__('node_registration').snap(api)
+    require(daily.stable(after)==daily.stable(expected),'发布回读不同，禁止继续。')
+    return after
+
+
+def publication_body(row):
+    require(row.get('enable') is True and row.get('excludeFromSub') is True,'待发布入站状态异常。')
     fields=('remark','protocol','port','listen','excludeFromSub','subSortIndex','total','expiryTime',
             'trafficReset','trafficResetDay','disableFlow','settings','streamSettings','sniffing',
             'enable','tag','preserveClientTraffic','shareAddrStrategy','shareAddr')
@@ -656,12 +677,7 @@ def publish_inbound(api,before,i):
         if isinstance(body[k],dict):
             body[k]=json.dumps(body[k],separators=(',',':'))
     body['excludeFromSub']=False
-    expected=(before[0],dict(before[1]),before[2])
-    expected[1][i]=dict(row,excludeFromSub=False)
-    daily.decode(daily.response(api,'POST','inbounds/update/'+str(i),body))
-    after=__import__('node_registration').snap(api)
-    require(daily.stable(after)==daily.stable(expected),'发布回读不同，禁止继续。')
-    return after
+    return body
 
 
 def install_local_center(p):
@@ -681,7 +697,7 @@ def install_local_center(p):
                                   'vps-manager-subscription-center','-tokenScope','admin')
         tokens=[x.partition(':')[2].strip() for x in token_output.splitlines() if x.startswith('apiToken:')]
         require(len(tokens)==1 and re.fullmatch(r'[A-Za-z0-9_.~-]{20,512}',tokens[0]),'专用面板 Token 创建结果未确认。')
-        bind=p['ip'] if advanced(p)['center_public'] else '127.0.0.1'
+        bind=center_bind(p)
         check_deploy_firewall(p)
         cfg=online.validate({'schema':1,'domain':domain,'port':2443,'bind':bind,
             'panels':[{'url':'https://'+api.host+':2053'+api.path,'token':tokens[0],
@@ -711,9 +727,13 @@ def install_local_center(p):
     return True
 
 
-def verify_center(p,cfg,state,token):
+def center_bind(p):
+    return p['ip'] if advanced(p)['center_public'] and not advanced(p).get('center_proxy') else '127.0.0.1'
+
+
+def verify_center(p,cfg,state,token,*,dial_host=None):
     require(cfg['domain']==p['domains']['subscription'] and cfg['port']==2443 and
-            cfg['bind']==(p['ip'] if advanced(p)['center_public'] else '127.0.0.1') and
+            cfg['bind']==center_bind(p) and
             len(cfg['panels'])==1 and cfg['panels'][0]['region']==advanced(p)['region'] and
             set(cfg['accounts'])=={p['user']},'订阅中心与部署计划不符。')
     require(state['phase']=='verified' and center_admin.is_active() and
@@ -724,7 +744,7 @@ def verify_center(p,cfg,state,token):
     require(online.authenticate(cfg,token)==p['user'],'私有订阅链接与账号不一致。')
     c=online.capture(cfg)
     nodes,_=online.authorized_nodes(cfg,c,p['user'],cfg['accounts'][p['user']])
-    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=cfg['bind'],timeout=90,
+    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=dial_host or cfg['bind'],timeout=90,
                          context=ssl.create_default_context())
     try:
         conn.request('GET','/v1/'+token+'/direct',headers={'Host':cfg['domain']+':'+str(cfg['port'])})
@@ -843,6 +863,8 @@ def reconcile_evidence(step,p,*,pending_since=None,dns_verify=None,token=None):
         initial_publication(p,drafts.API(info,allow_settings=True))
         sub.verify_bundle(sub.subscription_bundle())
         return True
+    if step=='center-proxy':
+        return public.verify_center_proxy(p)
     if step=='center-local':
         cfg=center_admin.load()
         state=center_admin.state_for(cfg)
@@ -954,7 +976,11 @@ def deploy_run(*,dns_apply,dns_plan,backup):
         show_plan(s['plan'])
         print('已记录完成 '+str(s['next'])+' 步；不会自动重跑这些步骤。')
         print('继续将执行尚未完成的写入（含 CA 服务条款、APT、API、证书、用户和服务配置）。全自动模式按已确认计划执行；SSH 防火墙试运行仍独立确认。')
-        if input('确认继续上述测试部署？[YES]：').strip()!='YES':
+        # A prior full-plan confirmation remains valid after the verified SSH checkpoint.
+        # Old plans and manual mode retain their explicit resume confirmation.
+        approved_resume=(advanced(s['plan'])['mode']=='auto' and s['next']>0 and s['phase']=='waiting'
+                         and steps(s['plan'])[s['next']]=='ssh-confirm')
+        if not approved_resume and input('确认继续上述测试部署？[YES]：').strip()!='YES':
             print('[取消]')
             return
         try:

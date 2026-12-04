@@ -6,6 +6,7 @@ on:
     paths:
       - 'deploy_wizard.py'
       - 'cluster_transition.py'
+      - 'public_entry.py'
       - 'cert_reload.py'
       - 'worker_entry.py'
       - 'inbound_drafts.py'

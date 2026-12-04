@@ -234,7 +234,8 @@ def check_initial_https(p,cfg,c):
     token=wizard.existing_center_token(p,cfg)
     require(online.authenticate(cfg,token)==p['user'],'原始订阅能力不匹配。')
     nodes_,_=online.authorized_nodes(cfg,c,p['user'],cfg['accounts'][p['user']])
-    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=cfg['bind'],timeout=90)
+    dial=p['ip'] if p.get('options',{}).get('center_proxy') else cfg['bind']
+    conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=dial,timeout=90)
     try:
         conn.request('GET','/v1/'+token+'/direct',headers={'Host':cfg['domain']+':'+str(cfg['port'])})
         resp=conn.getresponse()
@@ -259,7 +260,10 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
         cert.private_dir(reg.ROOT)
         cert.private_dir(folder)
         backup=folder/('transition-'+secrets.token_hex(12)+'.json')
-        boot.save_to(backup,{'center_config':cfg,'center_state':fresh['center_state'],'reload':fresh['old_reload']},initial=True)
+        boot.save_to(backup,{'center_config':cfg,'center_state':fresh['center_state'],'reload':fresh['old_reload'],
+                             'new_config':fresh['new'],'certs':fresh['certs'],
+                             'master_digest':daily.stable(fresh['registration']['master']),
+                             'worker_digest':daily.stable(fresh['registration']['worker'])},initial=True)
         state={'schema':1,'phase':'pending','master':fresh['registration']['master'][0],
                'worker':fresh['registration']['worker'][0],'plan_hash':fresh['registration']['digest'],
                'name':name,'region':region,'tags':sorted(tags),'binding':fresh['binding'],'panels_hash':boot.digest(fresh['new']['panels']),
@@ -275,10 +279,8 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
             center.stop_service()
             reg.execute(fresh['master'],worker,name,tags,fresh['registration'],transition=True)
             new=fresh['new']
-            c=online.capture(new)
-            account_check(new,c)
-            require(local_binding(p,c)==state['binding'],'注册改变主机固定配置。')
-            require(reload.snapshots(state['binding']['domains'])==fresh['certs'],'迁移期间证书变化。')
+            evidence=boot.private_json(backup)
+            verify_registered(p,state,evidence)
             center.save_config(new)
             state['phase']='verifying'
             boot.save_to(STATE,state)
@@ -309,6 +311,103 @@ def execute(p,cfg,worker,name,region,tags,reviewed):
             raise
     print('[成功] 首次主从登记、旧订阅链接、主机证书重载已完成本机验证。')
     print('从机入站仍禁用且无用户，真实公网及集中授权仍需验收。')
+    return True
+
+
+def verify_registered(p,s,evidence):
+    # A verified registration journal is mandatory; even an apparently
+    # matching topology cannot prove an unknown node creation succeeded.
+    journal=boot.private_json(reg.ROOT/s['master']/'last-registration.json')
+    require(journal.get('phase')=='verified' and journal.get('master')==s['master']
+            and journal.get('worker')==s['worker'] and journal.get('plan_hash')==s['plan_hash']
+            and journal.get('name')==s['name'] and sorted(journal.get('tags',[]))==s['tags'],
+            '注册记录未完整确认，禁止恢复。')
+    new=online.validate(evidence['new_config'])
+    old=online.validate(evidence['center_config'])
+    require(new['accounts']==old['accounts'] and new['panels'][0]==old['panels'][0]
+            and all(new[k]==old[k] for k in ('domain','port','bind','schema'))
+            and boot.digest(new['panels'])==s['panels_hash'],'恢复配置或原订阅能力不同。')
+    c=online.capture(new)
+    require(len(c['peers'])==1 and c['peers'][0]['node']==journal['node_id']
+            and sorted(c['peers'][0]['tags'])==s['tags'],'实际登记与原注册记录不同。')
+    a=c['master']
+    local=(a[0],{i:r for i,r in a[1].items() if r.get('nodeId') in (None,0)},a[2])
+    require(daily.stable(local)==evidence['master_digest']
+            and daily.stable(c['peers'][0]['worker'])==evidence['worker_digest'],
+            '注册后已有用户或实际从机配置变化；不自动恢复。')
+    require(local_binding(p,c)==s['binding'] and reload.snapshots(s['binding']['domains'])==evidence['certs'],
+            '证书或静态绑定基线变化。')
+    account_check(new,c)
+    return new,c
+
+
+def recovery_evidence(p,s):
+    folder=reg.ROOT/s['master']
+    path=pathlib.Path(s['recovery'])
+    require(path.parent==folder and re.fullmatch(r'transition-[0-9a-f]{24}\.json',path.name),
+            '迁移恢复文件路径异常。')
+    evidence=boot.private_json(path)
+    require({'new_config','certs','master_digest','worker_digest'}<=set(evidence),
+            '旧迁移记录缺少充分恢复证据。')
+    new,c=verify_registered(p,s,evidence)
+    require(center.load() in (evidence['center_config'],new),'磁盘中心配置已发生其他变化。')
+    old=evidence['reload']
+    current=boot.private_json(reload.STATE)
+    intended=dict(old,plan=s['binding'],loaded=evidence['certs'])
+    require(current in (old,intended) and old.get('phase')=='armed' and old.get('pending') is None
+            and old.get('script')==str(reload.SCRIPT),'重载记录与迁移证据不同。')
+    for k,v in reload.unit_contents(reload.SCRIPT).items():
+        managed.unit_exact(reload.UNITDIR/k,v)
+    center.ensure_units(center.folder_for(new,center.state_for(new)))
+    native_private()
+    return evidence,new,intended
+
+
+def recover():
+    # Resume only service/config finalization, never re-send nodes/add.
+    with center.locked(), drafts.lock():
+        p=local_plan()
+        s=read_state(phases=('pending','verifying','failed'))
+        evidence,new,intended=recovery_evidence(p,s)
+        print('[通过] 已确认原注册成功、现有用户及从机未改变、证书和旧订阅能力一致。')
+        if input('仅恢复订阅中心和重载任务（不重复注册）？[YES]：').strip()!='YES':
+            return False
+        evidence,new,intended=recovery_evidence(p,s)
+        try:
+            cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
+            require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),
+                    '旧重载任务正在执行。')
+            center.call('disable','--now',center.RENEW+'.timer')
+            cs=center.state_for(new)
+            cs['phase']='pending'
+            center.save_state(cs)
+            center.stop_service()
+            center.save_config(new)
+            s['phase']='verifying'
+            boot.save_to(STATE,s)
+            reload.verify(s['binding'])
+            reload.save(intended)
+            center.activate(new,cs)
+            check_initial_https(p,new,online.capture(new))
+            s['phase']='ready'
+            boot.save_to(STATE,s)
+            cert.ok(['systemctl','enable','--now',reload.NAME+'.timer'])
+            require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','重载定时器未恢复。')
+        except BaseException:
+            s['phase']='failed'
+            with contextlib.suppress(Exception):
+                boot.save_to(STATE,s)
+            with contextlib.suppress(Exception):
+                cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
+            with contextlib.suppress(Exception):
+                center.call('disable','--now',center.RENEW+'.timer')
+            with contextlib.suppress(Exception):
+                center.stop_service()
+                cs=center.state_for(center.load())
+                cs['phase']='pending'
+                center.save_state(cs)
+            raise
+    print('[成功] 已恢复原订阅链接和重载任务；未执行任何注册或代理授权写入。')
     return True
 
 
@@ -378,21 +477,37 @@ def await_projection(master,worker,expected_master,expected_worker,*,lab=False,a
             pass
         if i+1<attempts:
             time.sleep(1)
+    if lab:
+        # Only synthetic isolated fixtures; never emit raw settings or secrets.
+        try:
+            a,b=reg.snap(master,remote=True),reg.snap(worker)
+            for role,got,want in (('master',a,expected_master),('worker',b,expected_worker)):
+                print('LAB '+role+' snapshot stable='+str(daily.stable(got)==daily.stable(want)),flush=True)
+                for i in sorted(set(got[1])&set(want[1])):
+                    if daily.stable((got[0],{i:got[1][i]},{}))!=daily.stable((want[0],{i:want[1][i]},{})):
+                        fields=[k for k in ('enable','excludeFromSub','remark','tag','shareAddrStrategy','shareAddr','settings','streamSettings','sniffing','preserveClientTraffic') if got[1][i].get(k)!=want[1][i].get(k)]
+                        print('LAB '+role+' inbound drift fields='+','.join(fields),flush=True)
+        except Exception:
+            print('LAB snapshot diagnostic unavailable',flush=True)
     raise cluster.ClusterError('从机启用/发布的主从配置回读未确认；禁止自动重试。')
 
 
 def enable_one(master,worker,before,wi,mi,*,lab=False,attempts=60):
-    from deploy_wizard import publish_inbound
+    from deploy_wizard import publication_body
     require(activation_plan(before,[mi])==[(wi,mi)],'启用目标与映射不同。')
     a,b=before['master'],before['peers'][0]['worker']
-    daily.decode(daily.response(worker,'POST','inbounds/setEnable/'+str(wi),{'enable':True}))
+    # v3.12.0's adoptedWireInbound explicitly keeps ExcludeFromSub master-authored.
+    # The master's remote update pushes both flags and the reviewed full row.
+    daily.decode(daily.response(master,'POST','inbounds/setEnable/'+str(mi),{'enable':True}))
     after=await_projection(master,worker,changed_snapshot(a,mi,enable=True),
                            changed_snapshot(b,wi,enable=True),lab=lab,attempts=attempts)
-    # Local worker is authoritative for data-plane publication. If upstream
-    # does not mirror the flag, leave pending rather than guess another write.
-    b=publish_inbound(worker,after['peers'][0]['worker'],wi)
+    row=after['master'][1][mi]
+    require(row.get('nodeId')==after['peers'][0]['node'] and not cluster.embedded(row),
+            '远程入站映射或用户范围变化。')
+    daily.decode(daily.response(master,'POST','inbounds/update/'+str(mi),publication_body(row)))
     return await_projection(master,worker,changed_snapshot(after['master'],mi,excludeFromSub=False),
-                            b,lab=lab,attempts=attempts)
+                            changed_snapshot(after['peers'][0]['worker'],wi,excludeFromSub=False),
+                            lab=lab,attempts=attempts)
 
 
 def activate_worker():

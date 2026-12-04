@@ -47,10 +47,11 @@ class TransitionTests(unittest.TestCase):
         _,s,_,_=fixture()
         a=('b'*64,{20:copy.deepcopy(s[1][1])},{})
         c={'master':a,'peers':[{'mapping':{1:20},'worker':s}]}
-        with patch.object(t.daily,'response',return_value=b'{"success":true}') as req,patch.object(t,'await_projection',side_effect=t.cluster.ClusterError('unknown')),patch('deploy_wizard.publish_inbound') as publish:
+        with patch.object(t.daily,'response',return_value=b'{"success":true}') as req,patch.object(t,'await_projection',side_effect=t.cluster.ClusterError('unknown')),patch('deploy_wizard.publication_body') as publish:
             with self.assertRaises(t.cluster.ClusterError):
                 t.enable_one(Mock(),Mock(),c,1,20)
             req.assert_called_once()
+            self.assertEqual(req.call_args.args[1:3],('POST','inbounds/setEnable/20'))
             publish.assert_not_called()
 
     def test_native_public_enabled_blocks_migration(self):
@@ -86,3 +87,17 @@ class TransitionTests(unittest.TestCase):
             with self.assertRaises(t.cluster.ClusterError):
                 t.execute({}, {},Mock(),'edge','JP',['tag'],old)
             save.assert_not_called()
+
+    def test_recovery_refuses_unverified_registration(self):
+        s={'master':'a'*64}
+        with patch.object(t.boot,'private_json',return_value={'phase':'pending'}),patch.object(t.online,'capture') as capture:
+            with self.assertRaises(t.cluster.ClusterError):
+                t.verify_registered({},s,{})
+            capture.assert_not_called()
+
+    def test_recovery_rejects_unrelated_path(self):
+        s={'master':'a'*64,'recovery':'/tmp/other.json'}
+        with patch.object(t.boot,'private_json') as read:
+            with self.assertRaises(t.cluster.ClusterError):
+                t.recovery_evidence({},s)
+            read.assert_not_called()
