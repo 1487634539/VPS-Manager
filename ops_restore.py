@@ -78,7 +78,7 @@ def environment():
             managed.STATE,center.STATE,center.CONFIG,worker.STATE,public.STATE,public.CENTER_PROXY_STATE,sub.STATE)),
             '检测到受管部署或生命周期状态；仅允许隔离独立面板恢复演练。')
     require(not os.path.lexists('/etc/default/x-ui'),'存在外部数据库路径覆盖，禁止本地恢复。')
-    info=drafts.private_record()
+    drafts.private_record()
     panel.verify_blob(panel.UNIT,panel.UNIT_BLOB)
     require(cert.ok(['systemctl','show','-p','FragmentPath','--value','x-ui.service'])==str(panel.UNIT)
             and not cert.ok(['systemctl','show','-p','DropInPaths','--value','x-ui.service']),
@@ -133,6 +133,9 @@ def restore():
             require(registry.identity(api)==guid and not api.get('nodes/list'),'恢复后身份或独立拓扑异常。')
             require(len(api.get('clients/list'))==target['users'] and len(api.get('inbounds/options'))==target['inbounds'],
                     '恢复后用户或入站数量不符。')
+            with tempfile.TemporaryDirectory(dir=backup.ROOT) as tmp:
+                p=pathlib.Path(tmp)/'restored.db';backup.snapshot(backup.DB,p)
+                require(compatible(database_guard(p),target),'恢复后数据库设置或凭据变化。')
             rec['phase']='verified';boot.save_to(STATE,rec)
         except BaseException:
             rec['phase']='failed'

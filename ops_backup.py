@@ -101,10 +101,12 @@ def verify(folder):
     path=folder/'manifest.json'
     st=regular(path);require(not st.st_mode&0o077 and st.st_size<=16*1024**2,'清单权限或大小异常。')
     m=json.loads(path.read_text())
+    require(isinstance(m,dict),'清单结构异常。')
     require(set(m)=={'schema','created_utc','panels','files','missing','scope'} and m['schema']==1,'清单格式异常。')
     require(isinstance(m['files'],list) and len(m['files'])<=20000 and isinstance(m['panels'],list) and 0<len(m['panels'])<=8,'备份数量异常。')
     expected={'manifest.json'};declared=set();total=0
     for x in m['files']:
+        require(isinstance(x,dict) and 'path' in x and 'kind' in x,'文件清单结构异常。')
         p=safe_rel(x['path']);require(str(p) not in declared,'清单路径重复。');declared.add(str(p))
         if x['kind']=='link':
             require(set(x)=={'path','kind','target'} and not os.path.lexists(folder/p),'链接记录异常。');continue

@@ -4,9 +4,11 @@ umask 077
 [[ $EUID == 0 ]] || { echo '请使用 root 执行安装。'; exit 1; }
 for c in python3 install tar mktemp; do command -v "$c" >/dev/null || { echo "缺少依赖：$c，请先安装。"; exit 1; }; done
 # 本地仓库安装；远程引导必须明确提供仓库及不可变 commit。
+stage_only=false
 work=''; trap '[[ -z "$work" ]] || rm -rf -- "$work"' EXIT
 if [[ ${1:-} == --remote ]]; then
   repo=${2:-}; rev=${3:-}; sha=${4:-}
+  if [[ ${5:-} == --stage-only ]]; then stage_only=true; elif [[ $# != 4 ]]; then echo '未知参数'; exit 1; fi
   [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $rev =~ ^[a-f0-9]{40}$ && $sha =~ ^[a-f0-9]{64}$ ]] || { echo '用法：install.sh --remote OWNER/REPO 40位commit 64位归档SHA256'; exit 1; }
   command -v curl >/dev/null; command -v sha256sum >/dev/null
   work=$(mktemp -d)
@@ -15,7 +17,7 @@ if [[ ${1:-} == --remote ]]; then
   mkdir "$work/src"; tar -xzf "$work/source.tar.gz" --strip-components=1 -C "$work/src" --no-same-owner --no-same-permissions
   src=$work/src
 else
-  [[ $# == 0 ]] || { echo '未知参数'; exit 1; }
+  if [[ ${1:-} == --stage-only && $# == 1 ]]; then stage_only=true; elif [[ $# != 0 ]]; then echo '未知参数'; exit 1; fi
   src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
 [[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py && -f $src/system_init.py && -f $src/firewall.py && -f $src/certificate.py && -f $src/panel_install.py && -f $src/inbound_drafts.py && -f $src/bootstrap_client.py && -f $src/subscription.py && -f $src/firewall_persist.py && -f $src/cert_reload.py && -f $src/public_entry.py && -f $src/deploy_wizard.py && -f $src/existing_inventory.py && -f $src/node_planning.py && -f $src/inbound_catalog.py && -f $src/manager_menu.py && -f $src/daily_users.py && -f $src/server_registry.py && -f $src/managed_panel.py && -f $src/node_registration.py && -f $src/cluster_users.py && -f $src/unified_profile.py && -f $src/online_subscription.py && -f $src/subscription_center.py && -f $src/worker_entry.py && -f $src/cluster_transition.py && -f $src/managed_fleet.py && -f $src/ops_monitor.py && -f $src/ops_backup.py && -f $src/ops_manager.py && -f $src/ops_update.py && -f $src/ops_restore.py ]] || { echo '源文件缺失'; exit 1; }
@@ -64,6 +66,32 @@ else
   install -m 0644 "$src/ops_restore.py" "$stage/ops_restore.py"
   install -m 0644 "$src/VERSION" "$stage/VERSION"
   mv -T "$stage" "$release"
+fi
+# Only hash trusted, already copied local release files; never import new code
+# before the operator explicitly activates it.
+python3 - "$release" "${rev:-}" "${sha:-}" <<'PY'
+import hashlib,json,os,pathlib,re,sys
+p=pathlib.Path(sys.argv[1])
+manifest=p/'release-manifest.json'
+files={}
+for q in sorted(p.iterdir()):
+    if q.name=='VERSION' or re.fullmatch(r'[a-z][a-z0-9_]*\.py',q.name):
+        if q.is_symlink() or not q.is_file():
+            raise SystemExit('安装文件类型异常')
+        with q.open('rb') as f: files[q.name]=hashlib.file_digest(f,'sha256').hexdigest()
+if os.path.lexists(manifest):
+    if manifest.is_symlink() or json.loads(manifest.read_text()).get('files')!=files:
+        raise SystemExit('安装清单不一致')
+else:
+    fd=os.open(manifest,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'w') as f:
+        json.dump({'schema':1,'commit':sys.argv[2] or None,'archive_sha256':sys.argv[3] or None,'files':files},f)
+        f.write('\n');f.flush();os.fsync(f.fileno())
+PY
+if [[ "$stage_only" == true || ( -L /opt/vps-manager/current && $(readlink /opt/vps-manager/current) != "$release" ) ]]; then
+  echo "[成功] $version 已暂存；旧 current 和服务未修改。"
+  echo "核验/迁移固定路径服务后，执行：python3 $release/manager.py ops-update-switch"
+  exit 0
 fi
 if [[ -e /usr/local/bin/vps-manager || -L /usr/local/bin/vps-manager ]]; then
   [[ $(readlink /usr/local/bin/vps-manager || :) == /opt/vps-manager/current/manager.py ]] || { echo '命令名已被其他程序使用，停止。'; exit 1; }
