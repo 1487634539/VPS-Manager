@@ -37,7 +37,7 @@ def require_pair(actual,domain):
         raise ReloadError('证书绑定路径与本工具管理目录不一致。')
 
 
-def catalog():
+def catalog(*,allow_migrating=False):
     info=drafts.private_record()
     api=drafts.API(info,allow_settings=True)
     state=boot.private_json(boot.STATE)
@@ -48,7 +48,7 @@ def catalog():
     import managed_panel as managed
     multi=managed.present()
     if multi:
-        snap,_=managed.inspect()
+        snap,_=managed.inspect(allow_migrating=allow_migrating)
         rows=snap[1]
         ids=[i for i,r in rows.items() if r['enable']]
         client_hash=None

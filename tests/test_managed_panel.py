@@ -87,6 +87,18 @@ class ManagedTests(unittest.TestCase):
             with self.assertRaises(m.ManagedError):
                 m.inspect(Mock())
 
+    def test_migration_state_not_ready(self):
+        record={'schema':1,'phase':'migrating','guid':'a'*64,'topology':{str(i):{} for i in range(1,5)}}
+        with patch.object(m.boot,'private_json',return_value=record):
+            with self.assertRaises(m.ManagedError):
+                m.state_ready()
+            self.assertEqual(m.state_ready(allow_migrating=True),record)
+
+    def test_inactive_service_blocks_write(self):
+        with patch.object(m.os.path,'lexists',return_value=True),patch.object(m.boot,'private_json',return_value={'phase':'armed'}),patch.object(m.cert,'call',return_value=(3,'inactive')):
+            with self.assertRaises(m.ManagedError):
+                m.services_ready()
+
 
 if __name__=='__main__':
     unittest.main()

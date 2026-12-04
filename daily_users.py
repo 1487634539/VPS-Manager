@@ -275,6 +275,7 @@ def guard_environment(api=None):
     if managed.present():
         require(api is not None,'必须选择本机受管面板。')
         managed.inspect(api)
+        managed.services_ready()
         return True
     # The old boot/renew/public preview scripts expect exactly one bootstrap client.
     from subscription import STATE as substate
@@ -459,7 +460,7 @@ def subscription_address(api):
     if os.path.lexists(public.STATE):
         s=boot.private_json(public.STATE)
         require(s.get('phase')=='published','公网订阅未发布。')
-        public.verify_endpoint(s['ip'],(domain,target,template))
+        public.verify_endpoint(s['ip'],bundle)
     else:
         raise UserError('仅本地预览，尚未发布公网订阅。')
     if input('将在终端显示私有订阅地址，请勿转发。确认显示？[YES]：').strip()=='YES':
@@ -470,7 +471,12 @@ def users():
     import managed_panel as managed
     from panel_install import RESULT
     print('【日常用户管理】仅测试面板写入。')
+    use_local=False
     if os.path.lexists(RESULT):
+        mode=input('目标 [1 本机受管面板/2 登记或临时面板（只读）]（默认 1）：').strip() or '1'
+        require(mode in ('1','2'),'无效面板选项。')
+        use_local=mode=='1'
+    if use_local:
         if managed.present():
             api=managed.local_api()
         else:

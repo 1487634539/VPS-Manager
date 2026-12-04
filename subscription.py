@@ -374,7 +374,8 @@ def verify_bundle(bundle,*,connection_factory=None):
         doc=fetch_yaml(domain,subid,connection_factory=connection_factory,allow_empty=optional)
         if optional and doc is None:
             continue
-        if optional and isinstance(doc,dict) and doc.get('proxies')==[] and 'proxy-providers' not in doc:
+        if optional and isinstance(doc,dict) and doc.get('proxies')==[]:
+            verify_document(doc,{},template)
             continue
         verify_document(doc,expected,template)
     return len(entries)

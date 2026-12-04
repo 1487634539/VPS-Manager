@@ -67,18 +67,19 @@ def allowed(state):
     return {int(i) for i,row in state['topology'].items() if row['enabled'] and row['published']}
 
 
-def state_ready():
+def state_ready(*,allow_migrating=False):
     s=boot.private_json(STATE)
-    require(s.get('schema')==1 and s.get('phase')=='ready','多用户迁移状态未确认；禁止继续写入。')
+    phases=('ready','migrating') if allow_migrating else ('ready',)
+    require(s.get('schema')==1 and s.get('phase') in phases,'多用户迁移状态未确认；禁止继续写入。')
     require(isinstance(s.get('guid'),str) and re.fullmatch(r'[0-9a-f]{64}',s['guid']) is not None,
             '面板实例标识异常。')
     require(isinstance(s.get('topology'),dict) and len(s['topology'])==4,'入站基线异常。')
     return s
 
 
-def inspect(api=None,*,allow_pending=False):
+def inspect(api=None,*,allow_pending=False,allow_migrating=False):
     from daily_users import snapshot, detail, membership, ROOT, assert_available
-    s=state_ready()
+    s=state_ready(allow_migrating=allow_migrating)
     api=local_api() if api is None else api
     require(is_local(api),'已启用本机多用户管理；不允许使用该状态操作其他面板。')
     snap=snapshot(api)
@@ -116,10 +117,10 @@ def settings_context(api):
     return s['domain'],template
 
 
-def bundle(*,allow_pending=False):
+def bundle(*,allow_pending=False,allow_migrating=False):
     import subscription as sub
     api=local_api()
-    snap,users=inspect(api,allow_pending=allow_pending)
+    snap,users=inspect(api,allow_pending=allow_pending,allow_migrating=allow_migrating)
     domain,template=settings_context(api)
     sub.verify_local_tls(domain,cert.CONFIG/'live'/domain)
     result=[]
@@ -262,16 +263,17 @@ def migrate():
             if configs:
                 cert.ok(['systemd-analyze','verify',*(str(c['dir']/k) for c in configs for k in c['new_units'])])
                 cert.ok(['systemctl','daemon-reload'])
-            record['phase']='ready'
-            save(record)
-            inspect()
+            inspect(allow_migrating=True)
             for c in configs:
                 if c['path']==reload.STATE:
-                    c['new']['plan']=reload.catalog()
+                    c['new']['plan']=reload.catalog(allow_migrating=True)
                     require(c['new']['loaded']==reload.snapshots(c['new']['plan']['domains']),'迁移期间证书变化。')
                     reload.verify(c['new']['plan'])
                 boot.save_to(c['path'],c['new'])
-            sub.verify_bundle(sub.subscription_bundle())
+            sub.verify_bundle(bundle(allow_migrating=True))
+            # Commit only after all new unit/state pairs are written and checked.
+            record['phase']='ready'
+            save(record)
             for c in configs:
                 cert.ok(['systemctl','start',c['trigger']])
                 require(cert.ok(['systemctl','is-active',c['trigger']])=='active','迁移后服务未恢复。')
@@ -304,3 +306,29 @@ def suspend_public():
                 unit_exact(public.DIR/k,v)
             cert.ok(['systemctl','stop',public.NAME+'.socket'])
             cert.ok(['systemctl','stop',public.NAME+'.service'])
+
+
+def services_ready():
+    """Prevent a write after interrupted migration or a stopped public socket."""
+    import cert_reload as reload
+    import public_entry as public
+    for path,trigger,phase in ((reload.STATE,reload.NAME+'.timer','armed'),
+                               (public.STATE,public.NAME+'.socket','published')):
+        if os.path.lexists(path):
+            s=boot.private_json(path)
+            if s.get('phase')=='disabled':
+                continue
+            require(s.get('phase')==phase,'自动服务状态未知或未确认。')
+            require(cert.call(['systemctl','is-active',trigger])[1]=='active',
+                    '自动服务未恢复；禁止继续用户写入。')
+            if path==reload.STATE:
+                require(s.get('script')==str(reload.SCRIPT),'证书服务版本不同；需先升级迁移。')
+                contents=reload.unit_contents(s['script'])
+                directory=reload.UNITDIR
+            else:
+                require(s.get('script')==str(public.SCRIPT),'公网入口版本不同；需先升级迁移。')
+                contents=public.units(s['ip'])
+                require(s.get('units_hash')==boot.digest(contents),'公网入口摘要异常。')
+                directory=public.DIR
+            for k,v in contents.items():
+                unit_exact(directory/k,v)
