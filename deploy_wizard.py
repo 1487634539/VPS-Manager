@@ -28,6 +28,7 @@ import bootstrap_client as boot
 import subscription as sub
 import public_entry as public
 import cert_reload as reload
+import worker_entry as worker
 
 VERSION='0.1.12'  # legacy journal format, kept readable
 NEW_VERSION='0.7.0'
@@ -62,7 +63,10 @@ def validate(p):
     require(p['role']=='master' or (p['role']=='node' and 'options' in p),'只允许全新主服务器或新从服务器准备。')
     if 'options' in p:
         o=p['options']
-        require(isinstance(o,dict) and set(o)==OPTIONS,'部署选项不完整。')
+        require(isinstance(o,dict) and set(o) in (OPTIONS,OPTIONS|{'worker_master_ip'}),'部署选项不完整。')
+        peer=fw.checked_panel_peer(o.get('worker_master_ip',''))
+        require(not peer or (p['role']=='node' and p['xui_mode']=='auto' and peer!=p['ip']),
+                '仅新从机允许指定不同的主机公网 IPv4。')
         require(o['mode'] in ('auto','semi') and isinstance(o['region'],str)
                 and re.fullmatch(registry.REGION,o['region']),'部署模式或地区无效。')
         require(all(type(o[k]) is bool for k in ('center','center_public','publish_auto')),'订阅选项无效。')
@@ -124,7 +128,7 @@ def steps(p):
         return result+['manual-panel']
     result+=['panel','drafts']
     if p['role']=='node':
-        return result+['worker-handoff']
+        return result+(['worker-entry','backup'] if worker_peer(p) else [])+['worker-handoff']
     result+=['client','activate','subscription']
     if advanced(p)['publish_auto']:
         result+=['publish-authorized']
@@ -247,11 +251,12 @@ def collect_plan():
             center=yes_no('部署独立在线订阅中心（2443）？[y/n]（默认 y）：')
             if center:
                 center_public=yes_no('明确允许公网 TCP 2443（须云安全组放行）？[y/n]（默认 n）：','n')
+    peer=fw.checked_panel_peer(input('允许直连管理的主服务器公网 IPv4（留空仅准备）：').strip()) if role=='node' and ui=='auto' else ''
     p={'role':role,'cloudflare_mode':cf,'xui_mode':ui,'zone':zone,'ip':ip,'domains':domains,
        'acme':method,'email':email,'staging':staging,'timezone':timezone,'swap':swap,'bbr':bbr,
        'prefix':prefix,'target':target,'user':user,'protocols':[x for x in PROTOCOLS if x in selection],
        'quota':quota,'days':days,'reset':reset,'reset_day':day,'public':publish,
-       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto}}
+       'options':{'mode':mode,'region':region,'center':center,'center_public':center_public,'publish_auto':publish_auto,'worker_master_ip':peer}}
     validate(p)
     init.plan(timezone,swap,bbr)
     return p
@@ -268,6 +273,8 @@ def show_plan(p):
     print('用户：'+p['user']+'；授权协议：'+','.join(p['protocols']))
     print('流量 GiB：'+str(p['quota'])+'；有效天数：'+str(p['days'])+'；重置：'+p['reset']+' / '+str(p['reset_day']))
     print('公网原生订阅：'+str(p['public'])+'；在线中心：'+('公网2443' if advanced(p)['center_public'] else '回环2443' if advanced(p)['center'] else '不部署')+'；管理面板始终经 SSH 隧道。')
+    if worker_peer(p):
+        print('从机管理入口：TCP 2053 仅允许主机 '+worker_peer(p)+'；TLS 透传，入站仍禁用。')
     for i,step in enumerate(steps(p),1):
         print(str(i)+'. '+step+('（检查点）' if step in CHECKPOINTS else ''))
     print('仅测试 VPS；需要云控制台；不修改已有代理服务器。证书及服务真实验收待完成。')
@@ -378,7 +385,7 @@ def checkpoint(step,s):
             # The user confirms separately from a fresh SSH connection.
             print('[等待] 保留原 SSH；另开不复用连接的 SSH，运行 vps-manager firewall-keep 并输入 YES，然后运行 vps-manager deploy-run。')
             return False
-        if state.get('phase')=='kept' and state.get('rule_digest') and fw.fingerprint()==state['rule_digest'] and fw.checked_extra_tcp(state.get('extra_tcp',[]))==extra_ports(p):
+        if state.get('phase')=='kept' and state.get('rule_digest') and fw.fingerprint()==state['rule_digest'] and firewall_profile(state,p):
             return True
         print('[等待] 防火墙确认或规则摘要不符合要求。')
         return False
@@ -396,7 +403,10 @@ def checkpoint(step,s):
     if step=='worker-handoff':
         api=drafts.API(drafts.private_record())
         verify_drafts(p,api)
-        print('[人工接力] 从服务器已完成基础环境、证书、面板和四条禁用无用户入站。尚未注册、启用入站、开放管理入口或配置证书重载；不能视为上线。')
+        if worker_peer(p):
+            worker.verify(p)
+            print('[人工接力] 受限 HTTPS 入口已通过本机验证；凭据在 '+str(worker.STATE)+'（root-only）。需从指定主机验收连接，再注册及授权。')
+        print('[人工接力] 从机入站仍禁用且无用户；尚未注册、启用入站或配置证书重载；不能视为上线。')
         return True
     if step=='manual-panel':
         print('[人工接力] 证书及前置环境已按计划处理，自动向导不接管人工安装产生的数据库。')
@@ -428,13 +438,13 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
         return dns_apply(p['zone'],dns_plan(p['zone'],d[step.split(':')[1]],p['ip']),token(),approved=True)
     if step=='firewall-trial':
         operation=fw.firewall
-        if extra_ports(p):
-            operation=lambda *,ask:fw.firewall(ask=ask,extra_tcp=sorted(extra_ports(p)))
+        if extra_ports(p) or worker_peer(p):
+            operation=lambda *,ask:fw.firewall(ask=ask,extra_tcp=sorted(extra_ports(p)),panel_peer=worker_peer(p))
         result=invoke(operation,{'模式 [1 预览/2 试运行]（默认 1）：':'2'},
                       interactive=['开始试运行？[输入 YES 确认]：'])
         if result:
             state=fw.read_state()
-            require(state and state.get('phase')=='pending' and state.get('rule_digest') and fw.checked_extra_tcp(state.get('extra_tcp',[]))==extra_ports(p),'试运行状态未确认。')
+            require(state and state.get('phase')=='pending' and state.get('rule_digest') and firewall_profile(state,p),'试运行状态未确认。')
             s['trial_id']=state['id']
         return result
     if step=='firewall-persist':
@@ -461,6 +471,10 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
             '节点名称前缀（如 JapanVps）：':p['prefix'],'节点证书域名：':d['node'],
             '已验证适用的 REALITY 目标域名（不带端口）：':p['target']},
             approved=['确认备份并创建 4 条禁用入站？[YES]：'])
+    if step=='worker-entry':
+        api,info=local_api(p)
+        verify_drafts(p,drafts.API(info))
+        return worker.install(p,info)
     if step=='client':
         api=drafts.API(drafts.private_record())
         rows=boot.empty_catalog(api)
@@ -505,11 +519,19 @@ def extra_ports(p):
     return {2443} if advanced(p)['center_public'] else set()
 
 
+def worker_peer(p):
+    return advanced(p).get('worker_master_ip','')
+
+
+def firewall_profile(state,p):
+    return (fw.checked_extra_tcp(state.get('extra_tcp',[]))==extra_ports(p) and
+            fw.checked_panel_peer(state.get('panel_peer',''))==worker_peer(p))
+
+
 def check_deploy_firewall(p):
     public.check_firewall()
-    if extra_ports(p):
-        require(fw.checked_extra_tcp(persist.read_manifest().get('extra_tcp',[]))==extra_ports(p),
-                '防火墙未包含已确认的独立中心端口。')
+    if extra_ports(p) or worker_peer(p):
+        require(firewall_profile(persist.read_manifest(),p),'防火墙与已确认的部署范围不符。')
 
 
 def approved_stage(p,fn,prompt,values=None):
@@ -758,6 +780,8 @@ def reconcile_evidence(step,p,*,pending_since=None,dns_verify=None,token=None):
         api,info=local_api(p)
         verify_drafts(p,drafts.API(info))
         return True
+    if step=='worker-entry':
+        return worker.verify(p)
     if step=='client':
         api,info=local_api(p)
         state=boot.private_json(boot.STATE)

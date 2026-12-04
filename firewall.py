@@ -101,10 +101,29 @@ def checked_extra_tcp(value):
     return set(value)
 
 
-def render(ssh,extra_tcp=()):
+def checked_panel_peer(value):
+    if value=='':
+        return ''
+    try:
+        ip=ipaddress.IPv4Address(value)
+        if not isinstance(value,str) or str(ip)!=value or not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise ValueError
+    except (ValueError,TypeError):
+        raise FirewallError('从机管理入口仅接受一个主服务器公网 IPv4。') from None
+    return value
+
+
+def render(ssh,extra_tcp=(),panel_peer=''):
     if not ssh or any(type(p) is not int or not 1 <= p <= 65535 for p in ssh):
         raise FirewallError('SSH 端口不合法或为空。')
-    tcp = ', '.join(map(str, sorted(TCP | set(ssh) | checked_extra_tcp(extra_tcp))))
+    peer=checked_panel_peer(panel_peer)
+    if peer and 2053 in ssh:
+        raise FirewallError('SSH 使用 2053，不能限制面板入口。')
+    ports=TCP | set(ssh) | checked_extra_tcp(extra_tcp)
+    if peer:
+        ports=ports-{2053}
+    allow_peer=f'add rule inet {TABLE} input ip saddr {peer} tcp dport 2053 accept\n' if peer else ''
+    tcp = ', '.join(map(str, sorted(ports)))
     udp = ', '.join(map(str, sorted(UDP)))
     # create 在表已存在时失败，整个事务不生效；不删除、刷新其他表。
     return f'''create table inet {TABLE}
@@ -116,7 +135,7 @@ add rule inet {TABLE} input ip protocol icmp accept
 add rule inet {TABLE} input meta l4proto ipv6-icmp accept
 add rule inet {TABLE} input udp sport 67 udp dport 68 accept
 add rule inet {TABLE} input udp sport 547 udp dport 546 accept
-add rule inet {TABLE} input tcp dport {{ {tcp} }} accept
+{allow_peer}add rule inet {TABLE} input tcp dport {{ {tcp} }} accept
 add rule inet {TABLE} input udp dport {{ {udp} }} accept
 add rule inet {TABLE} input counter drop
 '''
@@ -247,6 +266,7 @@ def read_state():
         if not re.fullmatch(r'[0-9a-f]{16}', obj['id']) or obj['phase'] not in ('pending', 'kept'):
             raise ValueError
         checked_extra_tcp(obj.get('extra_tcp',[]))
+        checked_panel_peer(obj.get('panel_peer',''))
         return obj
     except (ValueError, KeyError, TypeError):
         raise FirewallError('试运行状态文件异常，请人工处理。') from None
@@ -287,12 +307,13 @@ def firewall_rollback():
     rollback()
 
 
-def firewall(*, ask=None,extra_tcp=()):
+def firewall(*, ask=None,extra_tcp=(),panel_peer=''):
     ask = input if ask is None else ask
     extra=checked_extra_tcp(extra_tcp)
+    peer=checked_panel_peer(panel_peer)
     print('【防火墙试运行】仅适用通过预检的新服务器，不修改开机规则。')
     if ask('模式 [1 预览/2 试运行]（默认 1）：').strip() != '2':
-        print(render({22},sorted(extra)))
+        print(render({22},sorted(extra),peer))
         print('[预览] SSH 22 仅示例。实际试运行将重新检测 SSH 端口。')
         return
     if os.path.lexists(BOOT_STATE):
@@ -302,7 +323,7 @@ def firewall(*, ask=None,extra_tcp=()):
         ports,_=parse_listeners(checked(['ss','-H','-lntp']))
         if extra & ports:
             raise FirewallError('独立订阅中心端口已占用。')
-    rules = render(ssh,sorted(extra))
+    rules = render(ssh,sorted(extra),peer)
     print(rules)
     print('【重要】保留当前 SSH 会话，确认可用云控制台；新 SSH 登录成功后才保留规则。')
     print('未确认将在约 180 秒后删除本工具表。仅保护运行时，不写开机规则。')
@@ -321,6 +342,8 @@ def firewall(*, ask=None,extra_tcp=()):
                  'deadline': time.monotonic() + TIMEOUT, 'ssh_ports': sorted(ssh)}
         if extra:
             state['extra_tcp']=sorted(extra)
+        if peer:
+            state['panel_peer']=peer
         write_state(state)
         service = unit(trial)
         armed = False

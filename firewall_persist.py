@@ -104,12 +104,19 @@ def validate_manifest(value):
             raise ValueError
         expected={'schema','ssh_ports','rule_digest','ssh_digest','script'}
         if value['schema']==2:
-            expected.add('extra_tcp')
-            if value.get('extra_tcp')!=[2443]:
+            if 'extra_tcp' in value:
+                expected.add('extra_tcp')
+                if value['extra_tcp']!=[2443]:
+                    raise ValueError
+            if 'panel_peer' in value:
+                expected.add('panel_peer')
+                if not fw.checked_panel_peer(value['panel_peer']):
+                    raise ValueError
+            if not ({'extra_tcp','panel_peer'} & set(value)):
                 raise ValueError
         if set(value)!=expected:
             raise ValueError
-        fw.render(set(ports),value.get('extra_tcp',[]))
+        fw.render(set(ports),value.get('extra_tcp',[]),value.get('panel_peer',''))
         for key in ('rule_digest','ssh_digest'):
             if not re.fullmatch(r'[0-9a-f]{64}',value[key]):
                 raise ValueError
@@ -147,10 +154,13 @@ def candidate():
     if not current<=ports or not configured_ports()<=ports:
         raise fw.FirewallError('当前或配置的 SSH 端口未被试运行规则覆盖。')
     extra=fw.checked_extra_tcp(state.get('extra_tcp',[]))
-    plan={'schema':2 if extra else 1,'ssh_ports':sorted(ports),'rule_digest':state['rule_digest'],
+    peer=fw.checked_panel_peer(state.get('panel_peer',''))
+    plan={'schema':2 if extra or peer else 1,'ssh_ports':sorted(ports),'rule_digest':state['rule_digest'],
           'ssh_digest':ssh_config_digest(),'script':str(SCRIPT)}
     if extra:
         plan['extra_tcp']=sorted(extra)
+    if peer:
+        plan['panel_peer']=peer
     return validate_manifest(plan)
 
 
@@ -193,7 +203,7 @@ def boot_apply():
         items=fw.tables()
         if not fw.allowed_tables(items) or fw.read_state():
             raise fw.FirewallError('已存在其他规则或试运行状态，不覆盖。')
-        rules=fw.render(set(plan['ssh_ports']),plan.get('extra_tcp',[]))
+        rules=fw.render(set(plan['ssh_ports']),plan.get('extra_tcp',[]),plan.get('panel_peer',''))
         nft=fw.nft_binary()
         fw.checked([nft,'-c','-f','-'],rules)
         if fw.tables()!=items:
@@ -206,6 +216,8 @@ def boot_apply():
                    'ssh_ports':plan['ssh_ports'],'rule_digest':plan['rule_digest'],'origin':'boot'}
             if plan.get('extra_tcp'):
                 state['extra_tcp']=plan['extra_tcp']
+            if plan.get('panel_peer'):
+                state['panel_peer']=plan['panel_peer']
             fw.write_state(state)
         except BaseException:
             # 本次加载前已确认不存在同名表；仅回收本工具表，保留其他规则。
