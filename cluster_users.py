@@ -101,6 +101,7 @@ def validate_peer(a,b,au,bu,mapping):
                     and protocol_auth(ar,ac[email])==protocol_auth(br,bc[email]),
                     '从面板入站认证或策略不一致。')
             require(policy_match(au[email]['client'],bu[email]['client']),'主从用户全局策略不同。')
+            require(all(not bu[email]['client'].get(k) or bu[email]['client'].get(k)==au[email]['client'].get(k) for k in daily.AUTH),'主从用户认证字段不同。')
     # A worker-only user may exist, but cannot also be a local-only master
     # identity, nor may any managed user span a worker's excluded inbounds.
     for email,d in bu.items():
@@ -397,7 +398,7 @@ def execute(master,worker,before,email,op,expected,target):
         if op=='reset':
             require(reset_counters(fresh,email)==reset_counters(before,email),'用户流量仍在变化，拒绝重置。')
         state={'phase':'pending','master':before['master'][0],'worker':before['worker'][0],
-               'operation':op,'target_hash':hashlib.sha256(email.encode()).hexdigest(),
+               'operation':op,'workers':[p['worker'][0] for p in peers(before)],'target_hash':hashlib.sha256(email.encode()).hexdigest(),
                'master_backup':str(ma),'worker_backups':[str(x) for x in wb],
                'plan_hash':boot.digest({'fields':expected,'ids':target})}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
@@ -413,13 +414,14 @@ def execute(master,worker,before,email,op,expected,target):
     return after
 
 
-def sync_mutation(master,worker,before,*,pause,lab=False,attempts=60):
+def sync_mutation(master,worker,before,*,pause,lab=False,attempts=60,node_id=None):
     """One fixed write to the master, then read-only exact configuration checks."""
-    ident=inv.integer(before['node'],1)
+    ident=inv.integer(before['node'] if node_id is None else node_id,1)
+    require(node_id is None or ident in {p['node'] for p in peers(before)},'目标节点未核验。')
     daily.decode(daily.response(master,'POST','nodes/setEnable/'+str(ident),{'enable':not pause}))
     for attempt in range(attempts):
         try:
-            after=capture(master,worker,lab=lab,paused=pause)
+            after=capture(master,worker,lab=lab,paused=(ident if pause and node_id is not None else pause))
         except (ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
             if attempt+1==attempts:
                 raise
@@ -430,7 +432,7 @@ def sync_mutation(master,worker,before,*,pause,lab=False,attempts=60):
     raise ClusterError('节点状态未确认。')
 
 
-def sync_control_execute(master,worker,before,*,pause):
+def sync_control_execute(master,worker,before,*,pause,node_id=None):
     reg.guard()
     with drafts.lock():
         cert.private_dir(ROOT)
@@ -442,25 +444,30 @@ def sync_control_execute(master,worker,before,*,pause):
         for s in (before['master'],before['worker']):
             daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
         digest=baseline(before)
+        ident=before['node'] if node_id is None else node_id
+        matches=[p for p in peers(before) if p['node']==ident]
+        require(len(matches)==1,'目标节点未核验。')
+        target=matches[0]
+        paused_arg=ident if node_id is not None and not pause else not pause
         if pause:
             daily.assert_available(journal)
         else:
             require(os.path.lexists(journal),'没有本工具确认的暂停记录，拒绝自动恢复。')
             prev=boot.private_json(journal)
             require(prev.get('phase')=='paused' and prev.get('plan_hash')==digest
-                    and prev.get('master')==before['master'][0] and prev.get('worker')==before['worker'][0]
-                    and prev.get('node_id')==before['node'],'暂停记录不匹配或配置已变化，需人工检查。')
-        require(baseline(capture(master,worker,paused=not pause))==digest,'确认后配置变化。')
+                    and prev.get('master')==before['master'][0] and prev.get('worker')==target['worker'][0]
+                    and prev.get('node_id')==ident,'暂停记录不匹配或配置已变化，需人工检查。')
+        require(baseline(capture(master,worker,paused=paused_arg))==digest,'确认后配置变化。')
         ma=daily.backup_file(daily.UserAPI(master).backup(),folder)
-        wb=daily.backup_file(daily.UserAPI(worker).backup(),folder)
-        require(baseline(capture(master,worker,paused=not pause))==digest,'备份期间配置变化。')
+        wb=[daily.backup_file(daily.UserAPI(w).backup(),folder) for w in worker_apis(worker)]
+        require(baseline(capture(master,worker,paused=paused_arg))==digest,'备份期间配置变化。')
         state={'phase':'pending','operation':'pause' if pause else 'resume',
-               'master':before['master'][0],'worker':before['worker'][0],
-               'node_id':before['node'],'plan_hash':digest,
-               'master_backup':str(ma),'worker_backup':str(wb)}
+               'master':before['master'][0],'worker':target['worker'][0],
+               'node_id':ident,'plan_hash':digest,
+               'master_backup':str(ma),'worker_backups':[str(x) for x in wb]}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
         try:
-            sync_mutation(master,worker,before,pause=pause)
+            sync_mutation(master,worker,before,pause=pause,node_id=node_id)
             state['phase']='paused' if pause else 'verified'
             boot.save_to(journal,state)
         except BaseException:
@@ -471,20 +478,193 @@ def sync_control_execute(master,worker,before,*,pause):
 
 def node_sync_control():
     print('【主从同步暂停/恢复】仅独立可重装测试面板；不停止从节点代理服务。')
-    pair=select_pair()
+    pair=select_cluster()
     if pair is None:
         return
     master,worker=pair
     rows=inv.rows(master.get('nodes/list'))
-    require(len(rows)==1 and type(rows[0].get('enable')) is bool,'仅支持一个直接从节点。')
-    pause=rows[0]['enable']
-    before=capture(master,worker,paused=not pause)
+    require(rows and all(type(r.get('enable')) is bool for r in rows),'节点启停状态异常。')
+    disabled=[r for r in rows if not r['enable']]
+    require(len(disabled)<=1,'存在多个暂停节点，需人工核对。')
+    if disabled:
+        ident=inv.integer(disabled[0]['id'],1)
+        pause=False
+    else:
+        for r in rows:
+            print(str(r['id'])+' | '+inv.identifier(r['name']))
+        ident=boot.bounded_int(input('目标节点 ID：').strip(),1,2147483647)
+        require(ident in {r['id'] for r in rows},'目标节点不存在。')
+        pause=True
+    before=capture(master,worker,paused=ident if not pause else False)
     reg.guard()
-    print('操作：'+('暂停同步' if pause else '恢复同步')+'；节点 ID：'+str(before['node']))
+    print('操作：'+('暂停同步' if pause else '恢复同步')+'；节点 ID：'+str(ident))
     print('暂停期间无法保证全局配额/权限实时同步；从节点代理连接可能继续。')
-    print('仅恢复本工具暂停且配置未变的节点；双方备份，禁止并行编辑。')
+    print('仅恢复本工具暂停且配置未变的节点；全部面板备份，禁止并行编辑。')
     if input('确认执行？[YES]：').strip()=='YES':
-        sync_control_execute(master,worker,before,pause=pause)
+        sync_control_execute(master,worker,before,pause=pause,node_id=ident)
+
+
+def lifecycle_journal(before,worker,op,ident,write,verify):
+    """Run an explicitly scoped lifecycle operation, with one write and full snapshots."""
+    reg.guard()
+    with drafts.lock():
+        cert.private_dir(ROOT)
+        folder=ROOT/before['master'][0]
+        cert.private_dir(folder)
+        journal=folder/'last-operation.json'
+        for path in (journal,folder/'sync-control.json',reg.ROOT/before['master'][0]/'last-registration.json'):
+            daily.assert_available(path)
+        for s in [before['master']]+[p['worker'] for p in peers(before)]:
+            daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
+        backups=[daily.backup_file(daily.UserAPI(api).backup(),folder) for api in worker_apis(worker)]
+        state={'phase':'pending','operation':op,'node_id':ident,
+               'master':before['master'][0],'backups':[str(x) for x in backups],
+               'plan_hash':baseline(before)}
+        # verify() with no argument is the read-only preflight, including master backup.
+        verify(state)
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        write()
+        verify(None)
+        state['phase']='verified'
+        boot.save_to(journal,state)
+    print('[通过] 节点操作回读一致。')
+
+
+def rename_node(master,worker,before,ident,name,*,lab_body=None,attempts=60):
+    target=next((p for p in peers(before) if p['node']==ident),None)
+    require(target is not None,'目标节点未核验。')
+    require(__import__('re').fullmatch(registry.LABEL,name) is not None,'节点名称无效。')
+    rows=inv.rows(master.get('nodes/list'))
+    row=next(r for r in rows if r['id']==ident)
+    require(not any(r.get('name')==name and r['id']!=ident for r in rows),'节点名称重复。')
+    require(row.get('outboundTag') in (None,''),'不自动修改有出站桥接的节点。')
+    # Preserve endpoint, token, exact tags and TLS. Do not change selection.
+    api=next(w for w in worker_apis(worker) if reg.snap(w)[0]==target['worker'][0])
+    body=nodes.connection(api,name,target['tags']) if lab_body is None else dict(lab_body,name=name)
+    body.update(enable=True,remark=row.get('remark',''))
+    body.pop('apiToken',None)  # upstream retains existing token if omitted
+    body['clearApiToken']=False
+    require(body.get('address')==row.get('address') and body.get('port')==row.get('port')
+            and body.get('basePath')==row.get('basePath'),'登记端点不一致，拒绝重命名。')
+    def write():
+        daily.decode(daily.response(master,'POST','nodes/update/'+str(ident),body))
+    def check_after():
+        for i in range(attempts):
+            try:
+                after=capture(master,worker,lab=lab_body is not None)
+            except (ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+                if i+1==attempts:
+                    raise
+                time.sleep(1)
+                continue
+            require(baseline(after)==baseline(before),'重命名后入站或用户变化。')
+            current=inv.rows(master.get('nodes/list'))
+            require({r['id']:r.get('name') for r in current}==
+                    {r['id']:name if r['id']==ident else r.get('name') for r in rows},
+                    '节点名称回读不一致。')
+            return after
+        raise ClusterError('重命名未确认。')
+    if lab_body is not None:
+        write()
+        return check_after()
+    def verify(state):
+        if state is None:
+            check_after()
+        else:
+            require(baseline(capture(master,worker))==baseline(before),'确认后配置变化。')
+            path=daily.backup_file(daily.UserAPI(master).backup(),ROOT/before['master'][0])
+            state['master_backup']=str(path)
+            require(baseline(capture(master,worker))==baseline(before),'备份期间配置变化。')
+    lifecycle_journal(before,worker,'rename',ident,write,verify)
+
+
+def node_rename():
+    pair=select_cluster()
+    if pair is None:
+        return
+    master,worker=pair
+    before=capture(master,worker)
+    for row in inv.rows(master.get('nodes/list')):
+        print(str(row['id'])+' | '+inv.identifier(row['name']))
+    ident=boot.bounded_int(input('节点 ID：').strip(),1,2147483647)
+    name=input('新节点名称：').strip()
+    print('只修改管理名称；不修改同步范围、连接端点、凭据及用户权限。')
+    if input('确认重命名？[YES]：').strip()=='YES':
+        rename_node(master,worker,before,ident,name)
+
+
+def removal_plan(master,workers,ident,*,lab=False):
+    a=reg.snap(master,remote=True)
+    rows=inv.rows(master.get('nodes/list'))
+    require(len(rows)==len(workers) and 1<=len(rows)<=7,'必须核验全部直接节点。')
+    require(all(r.get('transitive',False) is False for r in rows),'不支持级联。')
+    matches=[r for r in rows if r.get('id')==ident]
+    require(len(matches)==1 and matches[0].get('enable') is False,'只允许移除已暂停的节点。')
+    require(not any(r.get('nodeId')==ident for r in a[1].values()),'节点仍有关联入站；拒绝删除真实入站。')
+    snapshots={}
+    for api in workers:
+        b=reg.snap(api)
+        require(b[0]!=a[0] and b[0] not in snapshots,'面板身份重复。')
+        node,tags,address=node_view(master,b[0],lab=lab,paused=hashlib.sha256(inv.identifier(matches[0]['guid']).encode()).hexdigest()==b[0])
+        require(lab or address==api.host,'节点域名不匹配。')
+        if node==ident:
+            require(not b[1] and not b[2],'目标从面板仍有入站或用户；拒绝自动移除。')
+        snapshots[b[0]]=(node,b)
+    require({n for n,_ in snapshots.values()}=={r['id'] for r in rows},'节点覆盖不完整。')
+    require(all(r.get('nodeId') in (None,0) or r['nodeId'] in {n for n,_ in snapshots.values()} for r in a[1].values()),'存在悬空入站。')
+    return a,snapshots,sorted(r['id'] for r in rows)
+
+
+def remove_empty(master,workers,ident,*,lab=False):
+    before=removal_plan(master,workers,ident,lab=lab)
+    a,snaps,ids=before
+    def digest(plan):
+        a,snaps,ids=plan
+        return boot.digest({'master':daily.stable(a),'peers':{g:[n,daily.stable(b)] for g,(n,b) in snaps.items()},'ids':ids})
+    def write_verify():
+        daily.decode(daily.response(master,'POST','nodes/del/'+str(ident)))
+        require(sorted(r['id'] for r in inv.rows(master.get('nodes/list')))==[i for i in ids if i!=ident],'删除节点回读不一致。')
+        require(daily.stable(reg.snap(master,remote=True))==daily.stable(a),'删除影响主面板入站或用户。')
+        for api in workers:
+            b=reg.snap(api)
+            require(b[0] in snaps and daily.stable(b)==daily.stable(snaps[b[0]][1]),'删除影响从面板配置。')
+    if lab:
+        write_verify()
+        return
+    reg.guard()
+    with drafts.lock():
+        folder=ROOT/a[0]
+        cert.private_dir(ROOT)
+        cert.private_dir(folder)
+        journal=folder/'last-operation.json'
+        for path in (journal,folder/'sync-control.json',reg.ROOT/a[0]/'last-registration.json'):
+            daily.assert_available(path)
+        for b in [a]+[b for _,b in snaps.values()]:
+            daily.assert_available(daily.ROOT/b[0]/'last-operation.json')
+        backups=[daily.backup_file(daily.UserAPI(api).backup(),folder) for api in [master,*workers]]
+        require(digest(removal_plan(master,workers,ident))==digest(before),'备份期间拓扑变化。')
+        state={'phase':'pending','operation':'remove-empty-node','node_id':ident,
+               'plan_hash':digest(before),'backups':[str(x) for x in backups]}
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        write_verify()
+        state['phase']='verified'
+        boot.save_to(journal,state)
+    print('[通过] 已移除空节点登记；未删除任何实际入站或账号。')
+
+
+def node_remove():
+    pair=select_cluster()
+    if pair is None:
+        return
+    master,worker=pair
+    for row in inv.rows(master.get('nodes/list')):
+        print(str(row['id'])+' | '+inv.identifier(row['name']))
+    ident=boot.bounded_int(input('待移除空节点 ID：').strip(),1,2147483647)
+    workers=worker_apis(worker)
+    removal_plan(master,workers,ident)
+    print('只允许移除已暂停、无主面板关联且从面板无入站和用户的空节点。上游删除节点会清理其统计基线。')
+    if input('确认移除？[YES]：').strip()=='YES':
+        remove_empty(master,workers,ident)
 
 
 def authorization_groups(c):

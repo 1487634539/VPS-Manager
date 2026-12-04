@@ -39,6 +39,14 @@ class RegistrationTests(unittest.TestCase):
                 r.prepare(Mock(),Mock(),['one'])
             response.assert_not_called()
 
+    def test_custom_migration_requires_explicit_opt_in(self):
+        a,b=self.fixture()
+        b[1][1].update(shareAddrStrategy='custom',shareAddr='node.example.com')
+        with patch.object(r,'snap',side_effect=[a,b]),patch.object(r,'validated_users',side_effect=[{},{}]),patch.object(r.users,'stable',return_value='hash'):
+            plan=r.prepare(Mock(),Mock(),['one'],migrate_custom=True)
+        self.assertTrue(plan['migrate_custom'])
+        self.assertEqual(plan['selected'],{1:'one'})
+
     def test_share_strategy_exact_match(self):
         default={'shareAddrStrategy':'node','shareAddr':''}
         custom={'shareAddrStrategy':'custom','shareAddr':'node.example.com'}

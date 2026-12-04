@@ -1,0 +1,23 @@
+name: Isolated three-panel fleet contract
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/core-lifecycle]
+    paths:
+      - 'tests/fleet_contract_lab.py'
+      - 'tests/panel_contract_lab.py'
+      - 'cluster_users.py'
+      - 'node_registration.py'
+      - 'node_planning.py'
+      - 'daily_users.py'
+      - 'unified_profile.py'
+      - '.github/workflows/fleet-contract.yml'
+permissions:
+  contents: read
+jobs:
+  fleet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/fleet_contract_lab.py

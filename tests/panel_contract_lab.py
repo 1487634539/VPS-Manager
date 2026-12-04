@@ -154,7 +154,7 @@ class LabPanel:
             self.log.close()
 
     def request(self,path,body=None,*,denied=False):
-        check(re.fullmatch(r'(?:inbounds/(?:add|setEnable/[0-9]+)|nodes/(?:add|setEnable/[0-9]+|del/[0-9]+|test))',path),
+        check(re.fullmatch(r'(?:inbounds/(?:add|setEnable/[0-9]+|update/[0-9]+)|nodes/(?:add|setEnable/[0-9]+|del/[0-9]+|test|update/[0-9]+))',path),
               'lab endpoint not allowed')
         raw=users.response(self.api,'POST',path,body)
         result=json.loads(raw)

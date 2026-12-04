@@ -30,6 +30,24 @@ class ClusterTests(unittest.TestCase):
             with self.assertRaises(c.ClusterError):
                 c.capture(master,Mock())
 
+    def test_remove_rejects_attached_before_write(self):
+        a=('m',{1:{'nodeId':2}}, {})
+        master=Mock()
+        master.get.return_value=[{'id':2,'enable':False}]
+        with patch.object(c.reg,'snap',return_value=a),patch.object(c.daily,'response') as response:
+            with self.assertRaises(c.ClusterError):
+                c.remove_empty(master,[Mock()],2,lab=True)
+            response.assert_not_called()
+
+    def test_multi_sync_targets_exact_node(self):
+        before={'node':3,'peers':[{'node':3},{'node':4}]}
+        master,workers=Mock(),[Mock(),Mock()]
+        with patch.object(c.daily,'response',return_value=b'{"success":true}') as response, \
+             patch.object(c,'capture',return_value=before) as capture,patch.object(c,'baseline',return_value='same'):
+            c.sync_mutation(master,workers,before,pause=True,node_id=4)
+            response.assert_called_once_with(master,'POST','nodes/setEnable/4',{'enable':False})
+            capture.assert_called_once_with(master,workers,lab=False,paused=4)
+
     def test_policy(self):
         self.assertTrue(c.policy_match({'enable':True},{'enable':True}))
         self.assertFalse(c.policy_match({'enable':True},{'enable':False}))

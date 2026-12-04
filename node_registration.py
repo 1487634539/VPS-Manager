@@ -55,7 +55,7 @@ def verify_share_addresses(master_row,worker_row):
             '主从入站分享地址策略不一致；上游集中写入可能覆盖从节点域名。请先在主面板核对并恢复原分享地址策略。')
 
 
-def prepare(master,worker,tags,existing=None):
+def prepare(master,worker,tags,existing=None,*,migrate_custom=False):
     a=snap(master,remote=True) if existing is not None else snap(master)
     b=snap(worker)
     require(a[0]!=b[0],'主从面板实例相同。')
@@ -78,8 +78,9 @@ def prepare(master,worker,tags,existing=None):
     # v3.12.0 creates the central projection with node/empty. A later
     # client mutation can push that value back into the worker. Never adopt
     # a custom or listen strategy silently.
-    require(all(share_strategy(b[1][i])==('node','') for i in selected),
-            '新接入的选中入站必须先确认 node 分享地址策略且地址为空；自定义域名可能被上游覆盖，暂不自动迁移。')
+    require(all(share_strategy(b[1][i])==('node','') or
+                (migrate_custom and share_strategy(b[1][i])[0]=='custom') for i in selected),
+            '只允许 node/空，或明确启用自定义域名保留迁移；listen 暂不支持。')
     a_users=validated_users(master,a)
     b_users=validated_users(worker,b)
     for field in users.AUTH:
@@ -96,9 +97,11 @@ def prepare(master,worker,tags,existing=None):
             imported[email]={'ids':sorted(ids),'hash':boot.client_digest(detail['client'])}
     require(len(a_users)+len(imported)<=MAX_USERS,'同步后的用户数量超限。')
     return {'master':a,'worker':b,'selected':selected,'imported':imported,
-            'existing_nodes':sorted(p['node'] for p in previous),
+            'existing_nodes':sorted(p['node'] for p in previous),'migrate_custom':migrate_custom,
+            'existing_baseline':None if existing is None else __import__('cluster_users').baseline(existing),
             'digest':boot.digest({'master':users.stable(a),'worker':users.stable(b),
-                                  'selected':selected,'imported':imported})}
+                                  'selected':selected,'imported':imported,'migrate_custom':migrate_custom,
+                                  'existing':None if existing is None else __import__('cluster_users').baseline(existing)})}
 
 
 def matching_node(master,ident,name,tags,worker_guid,*,allow_lab=False,existing_nodes=()):
@@ -156,7 +159,11 @@ def verify_sync(master,worker,plan,ident,name,*,attempts=60,allow_lab=False):
             actual_map=projection_map(actual_remote,selected,b[1],ident)
             require(actual_map==mapping,'同步期间入站映射变化。')
             for wi,mi in actual_map.items():
-                verify_share_addresses(actual[1][mi],b[1][wi])
+                if plan.get('migrate_custom') and share_strategy(b[1][wi])[0]=='custom':
+                    require(share_strategy(actual[1][mi]) in (('node',''),share_strategy(b[1][wi])),
+                            '未知分享地址投影，拒绝迁移。')
+                else:
+                    verify_share_addresses(actual[1][mi],b[1][wi])
             require(set(actual[2])==expected_names,'同步期间用户集合变化。')
             for email,expect in plan['imported'].items():
                 d=users.detail(users.UserAPI(master),email,actual)
@@ -168,6 +175,56 @@ def verify_sync(master,worker,plan,ident,name,*,attempts=60,allow_lab=False):
         if attempt+1<attempts:
             time.sleep(1)
     raise nodes.NodeError('同步在检查期限内未达到完整预期；禁止自动重试注册。')
+
+
+def align_custom(master,worker,plan,ident,*,attempts=60):
+    """Align only the new central projection to the existing worker custom domain.
+    Native full-inbound update is unavoidable; strictly compare all other fields.
+    """
+    if not plan.get('migrate_custom'):
+        return
+    original=plan['worker']
+    before=snap(master,remote=True)
+    remote={i:r for i,r in before[1].items() if r.get('nodeId')==ident}
+    mapping=projection_map(remote,plan['selected'],original[1],ident)
+    require(set(mapping)==set(plan['selected']),'自定义地址迁移投影不完整。')
+    current=before
+    for wi,mi in sorted(mapping.items()):
+        desired=share_strategy(original[1][wi])
+        if desired[0]!='custom':
+            continue
+        row=current[1][mi]
+        if share_strategy(row)==desired:
+            continue
+        require(share_strategy(row)==('node',''),'自定义迁移只接受默认 node/空投影。')
+        require(users.stable(snap(worker))==users.stable(original),'迁移前从面板配置变化。')
+        fields=('remark','protocol','port','listen','excludeFromSub','subSortIndex','total','expiryTime',
+                'trafficReset','trafficResetDay','disableFlow','settings','streamSettings','sniffing',
+                'enable','tag','preserveClientTraffic')
+        require(all(k in row for k in fields if k!='preserveClientTraffic'),'入站更新字段不完整。')
+        body={k:row[k] for k in fields if k in row}
+        for k in ('settings','streamSettings','sniffing'):
+            if isinstance(body[k],dict):
+                import json
+                body[k]=json.dumps(body[k],separators=(',',':'))
+        body.update(shareAddrStrategy=desired[0],shareAddr=desired[1])
+        expected=(current[0],dict(current[1]),current[2])
+        expected[1][mi]=dict(row,shareAddrStrategy=desired[0],shareAddr=desired[1])
+        users.decode(users.response(master,'POST','inbounds/update/'+str(mi),body))
+        for i in range(attempts):
+            try:
+                after=snap(master,remote=True)
+                wb=snap(worker)
+                if users.stable(after)==users.stable(expected) and users.stable(wb)==users.stable(original):
+                    current=after
+                    break
+            except (nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
+                pass
+            if i+1==attempts:
+                raise nodes.NodeError('自定义域名迁移回读失败；禁止自动重试或覆盖。')
+            time.sleep(1)
+    for wi,mi in mapping.items():
+        verify_share_addresses(current[1][mi],original[1][wi])
 
 
 def guard():
@@ -218,17 +275,18 @@ def execute(master,worker,name,tags,plan,existing_apis=None):
         import cluster_users as cluster
         def fresh():
             old=cluster.capture(master,existing_apis) if existing_apis else None
-            return prepare(master,worker,tags,existing=old) if old else prepare(master,worker,tags)
+            return prepare(master,worker,tags,existing=old,migrate_custom=plan.get('migrate_custom',False))
         cluster_folder=cluster.ROOT/plan['master'][0]
         for path in (cluster_folder/'last-operation.json',cluster_folder/'sync-control.json'):
             users.assert_available(path)
-        for snap_ in [plan['master'],plan['worker']]:
+        for snap_ in [plan['master'],plan['worker']]+[p['worker'] for p in (cluster.capture(master,existing_apis)['peers'] if existing_apis else [])]:
             users.assert_available(users.ROOT/snap_[0]/'last-operation.json')
         require(fresh()['digest']==plan['digest'],'确认后面板配置发生变化。')
         # Back up each authenticated panel through its own API, never the
         # administrator's unrelated local SQLite file.
         ma=users.backup_file(users.UserAPI(master).backup(),folder)
         wb=users.backup_file(users.UserAPI(worker).backup(),folder)
+        old_peers=cluster.capture(master,existing_apis)['peers'] if existing_apis else []
         old_backups=[users.backup_file(users.UserAPI(w).backup(),folder) for w in (existing_apis or [])]
         require(fresh()['digest']==plan['digest'],'备份期间面板配置变化。')
         state={'phase':'pending','master':plan['master'][0],'worker':plan['worker'][0],
@@ -243,8 +301,13 @@ def execute(master,worker,name,tags,plan,existing_apis=None):
             state['node_id']=ident
             boot.save_to(journal,state)
             verify_sync(master,worker,plan,ident,name)
+            align_custom(master,worker,plan,ident)
+            checked=cluster.capture(master,[*(existing_apis or []),worker])
             if existing_apis:
-                cluster.capture(master,[*existing_apis,worker])
+                retained={p['worker'][0]:p for p in checked['peers'] if p['node']!=ident}
+                require(set(retained)=={p['worker'][0] for p in old_peers},'原节点集合变化。')
+                for p in old_peers:
+                    require(users.stable(retained[p['worker'][0]]['worker'])==users.stable(p['worker']), '原从面板配置变化。')
             state['phase']='verified'
             boot.save_to(journal,state)
         except BaseException:
@@ -259,7 +322,8 @@ def execute(master,worker,name,tags,plan,existing_apis=None):
 
 def register(master,worker,name,tags):
     guard()
-    plan=prepare(master,worker,tags)
+    migration=input('是否保留现有 custom 分享域名并同步到主面板投影？[YES/默认否]：').strip()=='YES'
+    plan=prepare(master,worker,tags,migrate_custom=migration)
     print('【隔离测试注册】注册后立即启用同步。真实 v3.12.0 测试已证实 enable=false 也可能启用。')
     print('选定入站：'+str(len(plan['selected']))+'；可能导入用户：'+str(len(plan['imported']))+'。')
     print('双方数据库备份；不合并同名用户，不接管旧单机自动化状态。')
@@ -290,7 +354,8 @@ def register_additional():
     for i,tag in enumerate(tags,1):
         print(str(i)+'. '+tag+' / '+options[tag][0])
     selected=nodes.selection(input('同步入站编号（英文逗号分隔）：'),tags)
-    plan=prepare(master,worker,selected,existing=before)
+    migration=input('是否保留现有 custom 分享域名并同步到主面板投影？[YES/默认否]：').strip()=='YES'
+    plan=prepare(master,worker,selected,existing=before,migrate_custom=migration)
     print('将添加独立测试从节点，保留所有现有节点及授权；备份全部面板。')
     if input('确认注册？[YES]：').strip()=='YES':
         execute(master,worker,name,selected,plan,existing_apis=apis)
