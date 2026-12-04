@@ -494,6 +494,10 @@ def sync_control_execute(master,worker,before,*,pause,node_id=None):
 
 
 def node_sync_control():
+    import cluster_transition as transition
+    if transition.present():
+        from managed_fleet import sync_control
+        return sync_control()
     print('【主从同步暂停/恢复】仅独立可重装测试面板；不停止从节点代理服务。')
     pair=select_cluster()
     if pair is None:

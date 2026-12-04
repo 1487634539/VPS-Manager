@@ -5,7 +5,6 @@ The transition record is the commit gate for user writes and certificate reload.
 All panel and subscription credentials remain root-only.
 """
 import contextlib
-import copy
 import os
 import pathlib
 import re
@@ -20,7 +19,9 @@ import cluster_users as cluster
 import daily_users as daily
 import existing_inventory as inv
 import inbound_drafts as drafts
+import managed_panel as managed
 import node_planning as nodes
+import public_entry as public
 import node_registration as reg
 import online_subscription as online
 import server_registry as registry
@@ -55,6 +56,18 @@ def visible_nodes(cfg,c):
             result[email]=rows
         except online.Denied:
             result[email]=None
+    return result
+
+
+def visible_digest(cfg,c,*,ignore_group=False):
+    result={}
+    for email,rows in visible_nodes(cfg,c).items():
+        if rows is None:
+            result[email]=None
+        elif ignore_group:
+            result[email]=boot.digest(sorted(boot.digest({k:v for k,v in x[1].items() if k!='name'}) for x in rows))
+        else:
+            result[email]=boot.digest(rows)
     return result
 
 
@@ -175,19 +188,8 @@ def finish(p,s,e,after):
     account_bindings(new,after)
     # Every prior online capability must retain its exact authorized nodes
     # unless a region regroup was explicitly chosen.
-    previous=e['visible']
-    now=visible_nodes(new,after)
-    if e['operation']=='endpoint':
-        require(set(previous)==set(now),'已有账号集合变化。')
-        for email in previous:
-            a,b=previous[email],now[email]
-            if a is None or b is None:
-                require(a==b,'原账号可用状态变化。')
-            else:
-                strip=lambda rows:sorted(boot.digest({k:v for k,v in x[1].items() if k!='name'}) for x in rows)
-                require(strip(a)==strip(b),'管理端点变更改变了代理数据面。')
-    else:
-        require(boot.digest(previous)==boot.digest(now),'旧账号订阅授权或节点内容变化。')
+    now=visible_digest(new,after,ignore_group=e['operation']=='endpoint')
+    require(e['visible']==now,'原账号可用状态、授权或代理数据面变化。')
     require(transition.local_binding(p,after)==s['binding']
             and reload.snapshots(s['binding']['domains'])==e['old_reload']['loaded'],'主机证书或本地入站变化。')
     scopes={x['worker'][0]:sorted(x['tags']) for x in after['peers']}
@@ -254,7 +256,7 @@ def transact(review,operation,target,new,new_scopes,apply,*,registration=None,ex
             evidence={'schema':1,'operation':operation,'target':target,'old_config':cfg,'new_config':new,
                       'old_state':s,'old_reload':old_reload,'old_center_state':cs,'backups':backups,
                       'before_master':daily.stable(before['master']),'before_peers':snapshot_map(before),
-                      'visible':visible_nodes(cfg,before),'new_scopes':new_scopes}
+                      'visible':visible_digest(cfg,before,ignore_group=operation=='endpoint'),'new_scopes':new_scopes}
             if registration:
                 evidence.update(registration_digest=registration['digest'],worker_digest=daily.stable(registration['worker']))
             if extra:
@@ -265,11 +267,16 @@ def transact(review,operation,target,new,new_scopes,apply,*,registration=None,ex
             boot.save_to(transition.STATE,s)
         try:
             pause_services(dict(cs))
+            check=online.capture(cfg)
+            require(daily.stable(check['master'])==evidence['before_master'] and snapshot_map(check)==evidence['before_peers'],
+                    '停止服务期间拓扑变化；不发送写入。')
             after=apply(evidence)
             # Immutable post-write proof, persisted before any service change.
             proof={'schema':1,'evidence_hash':s['fleet_evidence_hash'],
                    'master':daily.stable(after['master']),'peers':snapshot_map(after)}
             boot.save_to(path.with_suffix('.verified.json'),proof,initial=True)
+            s['fleet_proof_hash']=boot.digest(proof)
+            boot.save_to(transition.STATE,s)
             with drafts.lock():
                 require(transition.read_state(phases=('fleet-pending',))==s,'受管操作记录变化。')
                 after=online.capture(new)
@@ -501,6 +508,89 @@ def drain(master,apis,before,peer,ids,*,lab=False):
     return c
 
 
+def sync_control():
+    # Maintenance sync pause does NOT stop remote proxy connections.
+    # Freeze whole-cluster writes and subscription serving until exact resume.
+    current=transition.read_state(phases=('ready','fleet-paused'))
+    if current['phase']=='fleet-paused':
+        return resume_sync(current)
+    review=ready()
+    p,s,cfg,before,master,apis,old_reload,cs=review
+    peer=select_peer(before)
+    ident=peer['node']
+    print('暂停所选从机同步；独立订阅中心及集中写入暂停。从机已有代理连接可能继续；不保证配额实时同步。')
+    if input('确认维护暂停？[YES]：').strip()!='YES':
+        return False
+    with center.locked(),drafts.lock():
+        fresh=ready()
+        require(fresh[1]==s and fresh[2]==cfg and cluster.baseline(fresh[3])==cluster.baseline(before),
+                '确认期间配置变化。')
+        folder=reg.ROOT/s['master']
+        cert.private_dir(reg.ROOT)
+        cert.private_dir(folder)
+        backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in [master,*apis]]
+        require(cluster.baseline(online.capture(cfg))==cluster.baseline(before),'备份期间配置变化。')
+        e={'schema':1,'operation':'sync','target':peer['worker'][0],'node':ident,'old_config':cfg,'new_config':cfg,
+           'old_state':s,'old_reload':old_reload,'old_center_state':cs,'backups':backups,
+           'before_master':daily.stable(before['master']),'before_peers':snapshot_map(before),
+           'visible':visible_digest(cfg,before),'new_scopes':transition.fleet_scopes(s)}
+        path=folder/('fleet-'+secrets.token_hex(12)+'.json')
+        boot.save_to(path,e,initial=True)
+        s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(e))
+        boot.save_to(transition.STATE,s)
+        try:
+            pause_services(dict(cs))
+            require(cluster.baseline(online.capture(cfg))==cluster.baseline(before),'暂停前拓扑变化。')
+            after=cluster.sync_mutation(master,apis,before,pause=True,node_id=ident)
+            require(snapshot_map(after)==e['before_peers'] and daily.stable(after['master'])==e['before_master'],
+                    '暂停后配置变化。')
+            s['phase']='fleet-paused'
+            boot.save_to(transition.STATE,s)
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 已暂停同步；使用同一命令执行核验恢复。')
+    return True
+
+
+def resume_sync(s):
+    with center.locked(),drafts.lock():
+        p=transition.local_plan()
+        require(transition.read_state(phases=('fleet-paused',))==s,'暂停记录变化。')
+        e=read_evidence(s)
+        require(e['operation']=='sync' and center.load()==e['old_config'],'暂停配置变化。')
+        cfg=e['old_config']
+        master=online.api_for(cfg['panels'][0])
+        apis=[online.api_for(x) for x in cfg['panels'][1:]]
+        stopped()
+        def check():
+            c=cluster.capture(master,apis,paused=e['node'])
+            require(daily.stable(c['master'])==e['before_master'] and snapshot_map(c)==e['before_peers'],
+                    '暂停期间配置变化；禁止自动恢复。')
+            return c
+        check()
+        if input('确认恢复同步及原订阅？[YES]：').strip()!='YES':
+            return False
+        before=check()
+        s['phase']='fleet-pending'
+        boot.save_to(transition.STATE,s)
+        try:
+            after=cluster.sync_mutation(master,apis,before,pause=False,node_id=e['node'])
+            require(daily.stable(after['master'])==e['before_master'] and snapshot_map(after)==e['before_peers'],
+                    '恢复后拓扑不同。')
+            proof={'schema':1,'evidence_hash':s['fleet_evidence_hash'],
+                   'master':daily.stable(after['master']),'peers':snapshot_map(after)}
+            boot.save_to(pathlib.Path(s['fleet_evidence']).with_suffix('.verified.json'),proof,initial=True)
+            s['fleet_proof_hash']=boot.digest(proof)
+            boot.save_to(transition.STATE,s)
+            finish(p,s,e,after)
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 恢复受管同步、原订阅能力及证书检查。')
+    return True
+
+
 def recover():
     with center.locked(),drafts.lock():
         p=transition.local_plan()
@@ -508,7 +598,8 @@ def recover():
         e=read_evidence(s)
         path=pathlib.Path(s['fleet_evidence']).with_suffix('.verified.json')
         proof=boot.private_json(path)
-        require(proof.get('schema')==1 and proof.get('evidence_hash')==s['fleet_evidence_hash'],
+        require(proof.get('schema')==1 and proof.get('evidence_hash')==s['fleet_evidence_hash']
+                and boot.digest(proof)==s.get('fleet_proof_hash'),
                 '没有已确认写后证据；禁止重发变更请求。')
         new=e['new_config']
         require(center.load() in (e['old_config'],new),'订阅配置发生额外变化。')
@@ -530,12 +621,148 @@ def recover():
     return True
 
 
+UPGRADE=pathlib.Path('/etc/vps-manager/fleet-service-upgrade.json')
+
+
+def upgrade_plan():
+    p=transition.local_plan()
+    s,cfg,c=transition.topology()
+    require('fleet' not in s and len(cfg['panels'])==2,'仅迁移 v0.7.0 首次一主一从记录。')
+    check_journals(c)
+    old=boot.private_json(reload.STATE)
+    old_script=pathlib.Path(old['script'])
+    current=reload.SCRIPT
+    require(old_script==pathlib.Path('/opt/vps-manager/releases/0.7.0/cert_reload.py')
+            and current==pathlib.Path('/opt/vps-manager/releases/0.8.0/cert_reload.py'),
+            '仅允许已安装的 v0.7.0 → v0.8.0 固定路径服务迁移。')
+    require(old.get('phase')=='armed' and old.get('pending') is None and old.get('plan')==s['binding']
+            and old.get('loaded')==reload.snapshots(s['binding']['domains']),'旧重载基线未确认。')
+    reload.verify(s['binding'])
+    cs=center.state_for(cfg)
+    require(cs['phase']=='verified' and center.is_active() and center.is_active(center.RENEW+'.timer'),
+            '旧订阅中心未确认运行。')
+    folder=center.folder_for(cfg,cs)
+    require(center.cert_digest(folder,cfg['domain'])==cs['cert_digest'],'旧订阅证书待更新。')
+    center.tls_probe(cfg)
+    old_units={**reload.unit_contents(old_script),
+               **center.unit_text(folder,script=old_script.with_name('subscription_center.py'))}
+    new_units={**reload.unit_contents(current),**center.unit_text(folder)}
+    proxy=None
+    if p['options'].get('center_proxy'):
+        proxy=boot.private_json(public.CENTER_PROXY_STATE)
+        require(proxy.get('phase')=='published' and proxy.get('script')==str(old_script.with_name('public_entry.py'))
+                and proxy.get('ip')==p['ip'] and proxy.get('domain')==cfg['domain'],'旧反代记录异常。')
+        old_proxy=public.center_proxy_units(p['ip'],proxy['script'])
+        require(proxy['units_hash']==boot.digest(old_proxy),'旧反代单元摘要不同。')
+        old_units.update(old_proxy)
+        new_units.update(public.center_proxy_units(p['ip']))
+        require(public.proxy_addresses()==sorted(['127.0.0.1:2443',p['ip']+':2443'])
+                and cert.ok(['systemctl','is-active',public.CENTER_PROXY+'.socket'])=='active','旧反代监听异常。')
+        center.tls_probe(dict(cfg,bind=p['ip']))
+    for k,v in old_units.items():
+        managed.unit_exact(center.UNITS/k,v)
+    for name in (reload.NAME+'.timer',center.NAME+'.service',center.RENEW+'.timer')+((public.CENTER_PROXY+'.socket',) if proxy else ()):
+        require(cert.ok(['systemctl','is-active',name])=='active' and cert.ok(['systemctl','is-enabled',name])=='enabled',
+                '旧服务未启用或未运行。')
+    require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),
+            '旧重载任务仍在运行。')
+    account_bindings(cfg,c)
+    return p,s,cfg,c,old,cs,proxy,old_units,new_units
+
+
+def upgrade():
+    cert.root_required()
+    require(not os.path.lexists(UPGRADE),'已有服务升级记录；禁止覆盖或自动重试。')
+    review=upgrade_plan()
+    print('只迁移本工具 v0.7.0 的主机证书检查、独立订阅和可选反代固定版本单元；不改 x-ui、DNS 或代理用户。')
+    if input('确认备份并短暂停止旧服务？[YES]：').strip()!='YES':
+        return False
+    with cert.locked(),center.locked(),drafts.lock():
+        fresh=upgrade_plan()
+        require(fresh[1:3]==review[1:3] and cluster.baseline(fresh[3])==cluster.baseline(review[3])
+                and fresh[4:]==review[4:] and not os.path.lexists(UPGRADE),'确认期间服务或拓扑变化。')
+        p,s,cfg,c,old,cs,proxy,old_units,new_units=fresh
+        backup=drafts.backup_database()
+        record={'schema':1,'phase':'pending','master':s['master'],'transition':s,'old_reload':old,
+                'old_center':cs,'old_proxy':proxy,'old_units':old_units,'new_units':new_units,
+                'config_hash':boot.digest(cfg),'topology':cluster.baseline(c),'backup':str(backup)}
+        boot.save_to(UPGRADE,record,initial=True)
+        s=dict(s,phase='upgrade-pending')
+        boot.save_to(transition.STATE,s)
+        try:
+            if proxy:
+                cert.ok(['systemctl','disable','--now',public.CENTER_PROXY+'.socket'])
+                cert.ok(['systemctl','stop',public.CENTER_PROXY+'.service'])
+                require(public.proxy_addresses()==['127.0.0.1:2443'],'旧反代监听未停止。')
+            pause_services(dict(cs))
+            for k,v in old_units.items():
+                if v!=new_units[k]:
+                    managed.replace_unit(center.UNITS/k,v,new_units[k])
+            cert.ok(['systemd-analyze','verify',*(str(center.UNITS/k) for k in new_units)])
+            cert.ok(['systemctl','daemon-reload'])
+            for k,v in new_units.items():
+                managed.unit_exact(center.UNITS/k,v)
+            require(boot.digest(center.load())==record['config_hash'] and
+                    cluster.baseline(online.capture(cfg))==record['topology'],'迁移期间业务配置变化。')
+            reload.save(dict(old,script=str(reload.SCRIPT)))
+            if proxy:
+                boot.save_to(public.CENTER_PROXY_STATE,dict(proxy,phase='stopped',script=str(public.SCRIPT),
+                    units_hash=boot.digest(public.center_proxy_units(p['ip']))))
+            s['phase']='verifying'
+            boot.save_to(transition.STATE,s)
+            reload.verify(s['binding'])
+            center.activate(cfg,center.state_for(cfg))
+            if proxy:
+                public.resume_center_proxy()
+            if visible_digest(cfg,c).get(p['user']) is not None:
+                transition.check_initial_https(p,cfg,c)
+            s['phase']='ready'
+            boot.save_to(transition.STATE,s)
+            cert.ok(['systemctl','enable','--now',reload.NAME+'.timer'])
+            require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','重载任务未恢复。')
+            record['phase']='verified'
+            boot.save_to(UPGRADE,record)
+        except BaseException:
+            s['phase']='upgrade-failed'
+            record['phase']='failed'
+            with contextlib.suppress(Exception):
+                boot.save_to(transition.STATE,s)
+                boot.save_to(UPGRADE,record)
+            with contextlib.suppress(Exception):
+                cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
+            with contextlib.suppress(Exception):
+                center.call('disable','--now',center.RENEW+'.timer')
+            with contextlib.suppress(Exception):
+                center.stop_service()
+            if proxy:
+                with contextlib.suppress(Exception):
+                    cert.ok(['systemctl','disable','--now',public.CENTER_PROXY+'.socket'])
+                    cert.ok(['systemctl','stop',public.CENTER_PROXY+'.service'])
+            print('[中止] 保留旧单元及状态备份；未知升级不自动重试。')
+            raise
+    print('[成功] 已迁移固定服务路径；未修改实际代理业务配置。')
+    return True
+
+
 def audit():
     cert.root_required()
-    s=transition.read_state(phases=('ready','fleet-pending','fleet-failed','pending','failed','verifying'))
+    s=transition.read_state(phases=('ready','fleet-pending','fleet-failed','fleet-paused','upgrade-pending','upgrade-failed','pending','failed','verifying'))
     print('受管状态：'+s['phase'])
     if s['phase']!='ready':
         print('[警告] 存在未确认变更；禁止继续写入。仅已保存写后证据时可恢复。')
+        return False
+    cfg=center.load()
+    failures=0
+    for entry in cfg['panels']:
+        try:
+            api=online.api_for(entry)
+            require(registry.identity(api)==entry['guid'],'面板身份变化。')
+            print('[通过] '+entry['region']+' / '+api.host+' / HTTPS API')
+        except Exception:
+            failures+=1
+            print('[失败] '+entry['region']+' / 面板不可用或身份变化；不显示凭据。')
+    if failures:
+        print('[警告] '+str(failures)+' 台面板未确认，禁止集群写入及新订阅响应；不保证已下载代理配置失效。')
         return False
     _,cfg,c=transition.topology()
     for x in c['peers']:

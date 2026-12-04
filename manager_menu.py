@@ -6,7 +6,7 @@ GROUPS=(
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
-  ('本机新主机首次接入从机（测试）','cluster-join'),('主从迁移状态','cluster-join-status'),('核验并恢复首次主从迁移','cluster-join-recover'),('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('受管集群状态审计','fleet-audit'),('核验并恢复扩容或变更','fleet-recover'),('变更从机管理端点及地区','fleet-endpoint'),('精确调整同步范围','fleet-scope'),('停用并下架空闲从机入站','fleet-drain'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
+  ('本机新主机首次接入从机（测试）','cluster-join'),('主从迁移状态','cluster-join-status'),('核验并恢复首次主从迁移','cluster-join-recover'),('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('受管集群状态审计','fleet-audit'),('迁移 v0.7 固定服务路径','fleet-upgrade'),('核验并恢复扩容或变更','fleet-recover'),('变更从机管理端点及地区','fleet-endpoint'),('精确调整同步范围','fleet-scope'),('停用并下架空闲从机入站','fleet-drain'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),

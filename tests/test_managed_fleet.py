@@ -1,0 +1,104 @@
+import copy
+import unittest
+from unittest.mock import Mock,patch
+
+import managed_fleet as f
+import cluster_transition as t
+from test_worker_reload import fixture
+
+
+def sample(n=2):
+    _,snap,_,_=fixture()
+    master=('a'*64,{}, {})
+    peers=[]
+    for i in range(n):
+        guid=chr(ord('b')+i)*64
+        rows=copy.deepcopy(snap[1])
+        for row in rows.values():
+            row.update(up=0,down=0)
+        worker=(guid,rows,{})
+        mi=100+i
+        master[1][mi]=dict(rows[1],id=mi,nodeId=i+1,tag='n'+str(i+1)+'-tag1')
+        peers.append({'worker':worker,'mapping':{1:mi},'tags':['tag1'],'node':i+1,'node_address':'edge'+str(i)+'.example.com','bu':{}})
+    c=dict(peers[0],master=master,peers=peers,au={})
+    cfg={'panels':[{'guid':master[0]}]+[{'guid':p['worker'][0]} for p in peers],'accounts':{}}
+    s={'master':master[0],'worker':peers[0]['worker'][0],'tags':['tag1'],
+       'panels_hash':t.boot.digest(cfg['panels']),'fleet':{p['worker'][0]:p['tags'] for p in peers}}
+    return s,cfg,c
+
+
+class FleetTests(unittest.TestCase):
+    def test_full_eight_panel_state_and_exact_scopes(self):
+        s,cfg,c=sample(7)
+        self.assertTrue(t.validate_fleet(s,cfg,c))
+        c['peers'].pop()
+        with self.assertRaises(t.cluster.ClusterError):
+            t.validate_fleet(s,cfg,c)
+
+    def test_legacy_and_upper_bound(self):
+        s,cfg,c=sample(1)
+        del s['fleet']
+        self.assertTrue(t.validate_fleet(s,cfg,c))
+        s,cfg,c=sample(8)
+        with self.assertRaises(t.cluster.ClusterError):
+            t.validate_fleet(s,cfg,c)
+
+    def test_multi_worker_activation_duplicate_local_ids(self):
+        _,_,c=sample(7)
+        self.assertEqual(t.activation_plan(c,[100,103,106]),[(1,100),(1,103),(1,106)])
+        c['peers'][3]['worker'][1][1]['enable']=True
+        with self.assertRaises(t.cluster.ClusterError):
+            t.activation_plan(c,[100,103])
+
+    def test_projection_checks_all_peers_not_just_first(self):
+        _,_,c=sample()
+        b=c['peers'][1]['worker']
+        others={c['peers'][0]['worker'][0]:t.daily.stable(c['peers'][0]['worker'])}
+        with patch.object(t.cluster,'capture',return_value=c):
+            self.assertIs(t.await_projection(Mock(),[Mock(),Mock()],c['master'],b,attempts=1,other_peers=others),c)
+            c['peers'][0]['worker'][1][1]['enable']=True
+            with self.assertRaises(t.cluster.ClusterError):
+                t.await_projection(Mock(),[Mock(),Mock()],c['master'],b,attempts=1,other_peers=others)
+
+    def test_scope_only_idle_changes(self):
+        _,_,c=sample()
+        peer=c['peers'][0]
+        self.assertEqual(f.scope_plan(c,peer,['tag1','tag2']),{1:'tag1',2:'tag2'})
+        peer['worker'][1][2]['up']=1
+        with self.assertRaises(t.cluster.ClusterError):
+            f.scope_plan(c,peer,['tag1','tag2'])
+        with self.assertRaises(t.cluster.ClusterError):
+            f.scope_plan(c,peer,[])
+
+    def test_retained_detects_unrelated_peer_and_user_drift(self):
+        _,_,c=sample()
+        other=copy.deepcopy(c)
+        f.verify_retained(c,other)
+        other['peers'][1]['worker'][1][1]['enable']=True
+        with self.assertRaises(t.cluster.ClusterError):
+            f.verify_retained(c,other)
+        other=copy.deepcopy(c)
+        other['master'][2]['new']={}
+        with self.assertRaises(t.cluster.ClusterError):
+            f.verify_retained(c,other)
+
+    def test_evidence_digest_contains_no_plaintext_proxy_password(self):
+        _,cfg,c=sample()
+        with patch.object(f,'visible_nodes',return_value={'user':[('JP',{'name':'JP-TROJAN-1','password':'secret','server':'edge.example.com'})]}):
+            digest=f.visible_digest(cfg,c)
+            self.assertNotIn('secret',str(digest))
+            self.assertEqual(len(digest['user']),64)
+
+    def test_pending_state_never_replayed_without_postwrite_proof(self):
+        with patch.object(f.transition,'local_plan',return_value={}),patch.object(f.center,'locked'),patch.object(f.drafts,'lock'),patch.object(f.transition,'read_state',return_value={'fleet_evidence':'/tmp/mock.json','fleet_evidence_hash':'a'*64}),patch.object(f,'read_evidence',return_value={}),patch.object(f.boot,'private_json',return_value={'schema':1,'evidence_hash':'a'*64}),patch.object(f,'pause_services') as stop:
+            with self.assertRaises(t.cluster.ClusterError):
+                f.recover()
+            stop.assert_not_called()
+
+    def test_fixed_center_unit_template_old_and_new_paths(self):
+        import pathlib
+        old=pathlib.Path('/opt/vps-manager/releases/0.7.0/subscription_center.py')
+        new=pathlib.Path('/opt/vps-manager/releases/0.8.0/subscription_center.py')
+        a=f.center.unit_text('/etc/letsencrypt/live/example.com',script=old)
+        b=f.center.unit_text('/etc/letsencrypt/live/example.com',script=new)
+        self.assertEqual({k:v.replace('/releases/0.7.0/','/releases/0.8.0/') for k,v in a.items()},b)

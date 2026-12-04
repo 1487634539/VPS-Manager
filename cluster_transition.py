@@ -395,6 +395,11 @@ def recovery_evidence(p,s):
 
 
 def recover():
+    if present():
+        s=boot.private_json(STATE)
+        if s.get('phase') in ('fleet-pending','fleet-failed','verifying') and 'fleet_evidence' in s:
+            from managed_fleet import recover as fleet_recover
+            return fleet_recover()
     # Resume only service/config finalization, never re-send nodes/add.
     with center.locked(), drafts.lock():
         p=local_plan()
@@ -600,7 +605,7 @@ def status():
     if not present():
         print('尚无本机主从迁移记录。')
         return
-    s=read_state(phases=('pending','verifying','ready','failed','fleet-pending','fleet-failed'))
+    s=read_state(phases=('pending','verifying','ready','failed','fleet-pending','fleet-failed','fleet-paused','upgrade-pending','upgrade-failed'))
     print('主从迁移状态：'+s['phase'])
     if s['phase']=='ready':
         topology()
