@@ -1,0 +1,88 @@
+import unittest
+from unittest.mock import Mock,patch
+import cluster_users as c
+import unified_profile as p
+
+
+class ClusterTests(unittest.TestCase):
+    def test_policy(self):
+        self.assertTrue(c.policy_match({'enable':True},{'enable':True}))
+        self.assertFalse(c.policy_match({'enable':True},{'enable':False}))
+
+    def test_quota_not_summed(self):
+        data={'au':{'x':{'client':{'totalGB':100,'enable':True},'usedTraffic':70,'inboundIds':[1,2]}},
+              'bu':{'x':{'usedTraffic':70,'inboundIds':[4]}}}
+        self.assertEqual(c.quota_report(data,'x')['master_reported_remaining_bytes'],30)
+        self.assertFalse(c.quota_report(data,'x')['global_enforcement_verified'])
+
+    def test_permission_retain_one(self):
+        data={'au':{'x':{'inboundIds':[1],'client':{'password':'secret'}}},'bu':{},
+              'master':('a',{1:{'enable':True,'protocol':'trojan'},2:{'enable':True,'protocol':'trojan'}},{})}
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','permissions',{},[2])
+
+    def test_permission_remove_first(self):
+        api=Mock()
+        before={'au':{'x':{'inboundIds':[1,2]}}}
+        verify=Mock()
+        c.mutations(api,before,'x','permissions',{},[2,3],verify)
+        self.assertEqual([x.args[0] for x in api.write.call_args_list],['detach','attach'])
+        self.assertEqual(verify.call_args_list[0].args,('permissions',{},[2]))
+
+    def test_no_direct_worker_write(self):
+        api=Mock()
+        c.mutations(api,{},'x','add',{'email':'x'},[1],Mock())
+        api.write.assert_called_once_with('add','x',{'client':{'email':'x'},'inboundIds':[1]})
+
+    def test_unrecognized_region(self):
+        with self.assertRaises(c.ClusterError):
+            p.groups_doc({'proxies':[]},{},{},'example.com',2096,'a'*32,{'MASTER':'JP','WORKER':'JP'},'direct')
+
+
+class ProfileTests(unittest.TestCase):
+    def fixture(self):
+        a=('trojan','jp.example.com',8443)
+        b=('trojan','us.example.com',8443)
+        doc={'proxies':[{'type':a[0],'server':a[1],'port':a[2],'name':'JP.(1)','password':'secret1'},
+                        {'type':b[0],'server':b[1],'port':b[2],'name':'US+2','password':'secret2'}]}
+        return doc,{a:{'password':'secret1'},b:{'password':'secret2'}},{a:'MASTER',b:'WORKER'}
+
+    def make(self,mode):
+        d,w,r=self.fixture()
+        return p.groups_doc(d,w,r,'sub.example.com',2096,'a'*32,{'MASTER':'JP','WORKER':'US'},mode)
+
+    def test_provider_no_inline_credentials(self):
+        result=self.make('provider')
+        self.assertNotIn('proxies',result)
+        self.assertNotIn('secret1',str(result))
+        groups={x['name']:x for x in result['proxy-groups']}
+        self.assertEqual(groups['REGION-JP']['filter'],r'^(JP\.\(1\))$')
+        self.assertEqual(groups['REGION-US']['filter'],r'^(US\+2)$')
+        self.assertIn('GEOSITE,openai,AI',result['rules'])
+        self.assertEqual(result['rules'][-1],'MATCH,PROXY')
+
+    def test_direct(self):
+        result=self.make('direct')
+        self.assertNotIn('proxy-providers',result)
+        self.assertEqual(len(result['proxies']),2)
+        groups={x['name']:x for x in result['proxy-groups']}
+        self.assertEqual(groups['REGION-US']['proxies'],['US+2'])
+
+    def test_reject_unapproved_proxy(self):
+        d,w,r=self.fixture()
+        d['proxies'][0]['server']='unknown.example.com'
+        with self.assertRaises(p.sub.SubscriptionError):
+            p.groups_doc(d,w,r,'sub.example.com',2096,'a'*32,{'MASTER':'JP','WORKER':'US'},'provider')
+
+    def test_no_ungranted_region(self):
+        d,w,r=self.fixture()
+        del d['proxies'][1]
+        k=next(k for k in w if k[1]=='us.example.com')
+        del w[k]
+        del r[k]
+        result=p.groups_doc(d,w,r,'sub.example.com',2096,'a'*32,{'MASTER':'JP','WORKER':'US'},'provider')
+        self.assertNotIn('REGION-US',{x['name'] for x in result['proxy-groups']})
+
+
+if __name__=='__main__':
+    unittest.main()

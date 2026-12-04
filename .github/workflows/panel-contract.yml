@@ -2,7 +2,7 @@ name: Isolated 3X-UI API contract
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/multiuser-integration]
+    branches: [main, dev/multiuser-integration, dev/cluster-profile]
     paths:
       - 'tests/panel_contract_lab.py'
       - '.github/workflows/panel-contract.yml'
@@ -10,6 +10,8 @@ on:
       - 'managed_panel.py'
       - 'node_planning.py'
       - 'node_registration.py'
+      - 'cluster_users.py'
+      - 'unified_profile.py'
 permissions:
   contents: read
 jobs:

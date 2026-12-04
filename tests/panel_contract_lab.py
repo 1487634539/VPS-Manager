@@ -30,6 +30,7 @@ import existing_inventory as inv
 import inbound_drafts as drafts
 import panel_install as panel
 import node_registration as registration
+import cluster_users as cluster
 
 SHA='1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2'
 DOMAIN='panel.lab.test'
@@ -238,6 +239,40 @@ def exercise(master,worker):
     registration.verify_sync(master.api,worker.api,plan,ident,'lab-edge',attempts=10,allow_lab=True)
     print('LIVE guarded registration plan and full readback: passed',flush=True)
     print('LIVE selected inbound and client import: passed',flush=True)
+    STAGE='real master-only cross-server user creation'
+    local,_=inbound(master,'Lab-Master')
+    # Fixtures remain loopback-only; turn on both chosen listeners for the test.
+    master.request('inbounds/setEnable/'+str(local),{'enable':True})
+    worker.request('inbounds/setEnable/'+str(one),{'enable':True})
+    for _ in range(45):
+        try:
+            before=cluster.capture(master.api,worker.api,lab=True)
+            if before['master'][1][remote[0]['id']]['enable'] is True:
+                break
+        except (cluster.ClusterError,registration.nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError('cluster fixture not synchronized')
+    selected=sorted([local,remote[0]['id']])
+    body=boot.payload('labglobal',selected,['trojan'],3,0,'never',1)
+    cluster.precheck(before,'labglobal','add',body['client'],selected)
+    def run(before,op,expected,target):
+        return cluster.mutations(master.user,before,'labglobal',op,expected,target,
+            lambda o,e,t:cluster.verify_result(master.api,worker.api,before,'labglobal',o,e,t,lab=True))
+    after=run(before,'add',body['client'],selected)
+    check(cluster.quota_report(after,'labglobal')['quota_bytes']==3*1024**3,'shared policy mismatch')
+    STAGE='real cross-server quota update and disable'
+    after=run(after,'edit',{'totalGB':4*1024**3},selected)
+    after=run(after,'disable',{'enable':False},selected)
+    check(after['bu']['labglobal']['client']['enable'] is False,'worker not disabled')
+    after=run(after,'enable',{'enable':True},selected)
+    STAGE='real worker permission revocation and restoration'
+    after=run(after,'permissions',{},[local])
+    check('labglobal' not in after['bu'],'worker user not removed')
+    after=run(after,'permissions',{},selected)
+    check(users.links(after['bu']['labglobal'])==[one],'worker authorization not restored')
+    print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)
     master.request('nodes/setEnable/'+str(ident),{'enable':False})

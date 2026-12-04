@@ -1,0 +1,321 @@
+"""Guarded master-only user management, one directly registered worker.
+
+A master projection is not a second account or a second quota. Verify the
+actual worker membership, including unmanaged inbounds, after every write.
+Only independent disposable v3.12.0 SQLite test panels are eligible.
+"""
+import hashlib
+import os
+import pathlib
+import time
+
+import bootstrap_client as boot
+import certificate as cert
+import daily_users as daily
+import existing_inventory as inv
+import inbound_drafts as drafts
+import node_registration as reg
+import node_planning as nodes
+import server_registry as registry
+
+ROOT=pathlib.Path('/var/backups/vps-manager/cluster-users')
+FIELDS=('email','subId','enable','totalGB','expiryTime','trafficReset','trafficResetDay','limitIp','limitHwid')
+MAX_USERS=20
+OPS=('add','edit','enable','disable','permissions')
+
+
+class ClusterError(Exception):
+    pass
+
+
+def require(ok,message):
+    if not ok:
+        raise ClusterError(message)
+
+
+def node_view(master,worker_guid,*,lab=False):
+    rows=inv.rows(master.get('nodes/list'))
+    require(len(rows)==1,'本版仅支持一个直接从面板，无级联。')
+    n=rows[0]
+    require(n.get('transitive',False) is False and n.get('enable') is True
+            and n.get('status')=='online' and n.get('configDirty') is False,
+            '从面板未在线或配置待同步。')
+    age=inv.integer(n.get('heartbeatAgeMillis'))
+    require(age<=30000,'从面板心跳超过30秒。')
+    require(n.get('scheme')=='https' and
+            ((n.get('tlsVerifyMode')=='verify' and n.get('allowPrivateAddress') is False)
+             or (lab and n.get('tlsVerifyMode')=='pin' and n.get('allowPrivateAddress') is True)),
+            '从面板 TLS 模式不符合要求。')
+    require(hashlib.sha256(inv.identifier(n.get('guid')).encode()).hexdigest()==worker_guid,
+            '实际从面板 GUID 不一致。')
+    tags=n.get('inboundTags')
+    require(n.get('inboundSyncMode')=='selected' and isinstance(tags,list) and bool(tags)
+            and len(tags)==len(set(tags)) and all(nodes.valid_tag(t) for t in tags),
+            '必须采用明确的 selected tag 范围。')
+    return inv.integer(n.get('id'),1),sorted(tags)
+
+
+def embedded(row):
+    return {c['email']:c for c in boot.obj(row['settings'])['clients']}
+
+
+def policy_match(a,b):
+    return all(a.get(k)==b.get(k) for k in FIELDS)
+
+
+def protocol_auth(row,client):
+    p=row['protocol']
+    fields={'vless':('id','flow'),'hysteria':('auth',),'tuic':('password',),'trojan':('password',)}[p]
+    result={k:client.get(k) for k in fields}
+    if p=='tuic':
+        result['uuid']=client.get('uuid') or client.get('id')
+    return result
+
+
+def mapping_for(a,b,ident,tags):
+    selected={i:r['tag'] for i,r in b[1].items() if r.get('tag') in tags}
+    require(len(selected)==len(tags) and set(selected.values())==set(tags),'选中从入站无法唯一定位。')
+    remote={i:r for i,r in a[1].items() if r.get('nodeId') not in (None,0)}
+    mapping=reg.projection_map(remote,selected,b[1],ident)
+    require(set(mapping)==set(selected),'远程投影未完整同步。')
+    return mapping
+
+
+def capture(master,worker,*,lab=False):
+    a=reg.snap(master,remote=True)
+    b=reg.snap(worker)
+    require(a[0]!=b[0],'同一面板不能作为主从。')
+    ident,tags=node_view(master,b[0],lab=lab)
+    mapping=mapping_for(a,b,ident,tags)
+    au=reg.validated_users(master,a)
+    bu=reg.validated_users(worker,b)
+    for wi,mi in mapping.items():
+        ar,br=a[1][mi],b[1][wi]
+        ac,bc=embedded(ar),embedded(br)
+        require(set(ac)==set(bc),'主面板投影与实际从面板用户不一致。')
+        for email in ac:
+            require(policy_match(ac[email],bc[email])
+                    and protocol_auth(ar,ac[email])==protocol_auth(br,bc[email]),
+                    '从面板入站认证或策略不一致。')
+            require(policy_match(au[email]['client'],bu[email]['client']),'主从用户全局策略不同。')
+    # A worker-only user may exist, but cannot also be a local-only master
+    # identity, nor may any managed user span a worker's excluded inbounds.
+    for email,d in bu.items():
+        worker_ids=set(daily.links(d))
+        managed_ids=worker_ids&set(mapping)
+        if email in au:
+            require(bool(managed_ids) and worker_ids<=set(mapping),'同名用户或跨选定范围冲突。')
+            actual=set(daily.links(au[email]))&set(mapping.values())
+            require(actual=={mapping[i] for i in worker_ids},'跨面板实际授权不一致。')
+        else:
+            require(not managed_ids,'主面板遗漏受管用户。')
+    for email,d in au.items():
+        remote_ids=set(daily.links(d))&set(mapping.values())
+        require(not remote_ids or email in bu,'从面板缺少主面板用户。')
+    # Reject credential reuse between distinct identities, even on excluded inbounds.
+    for field in daily.AUTH:
+        owner={}
+        for records in (au,bu):
+            for email,d in records.items():
+                value=d['client'].get(field)
+                if value:
+                    require(value not in owner or owner[value]==email,'跨面板认证或订阅标识冲突。')
+                    owner[value]=email
+    require(node_view(master,b[0],lab=lab)==(ident,tags),'读取期间节点范围变化。')
+    return {'master':a,'worker':b,'au':au,'bu':bu,'mapping':mapping,'node':ident,'tags':tags}
+
+
+def baseline(c,exclude=None):
+    return boot.digest({'master':daily.stable(c['master'],exclude=exclude),
+                        'worker':daily.stable(c['worker'],exclude=exclude),
+                        'mapping':c['mapping'],'node':c['node'],'tags':c['tags']})
+
+
+def quota_report(c,email):
+    d=c['au'].get(email)
+    require(d is not None,'用户不存在。')
+    r=d['client']
+    limit=inv.integer(r.get('totalGB'))
+    used=inv.integer(d.get('usedTraffic'))
+    return {'quota_bytes':limit,'master_reported_used_bytes':used,
+            'master_reported_remaining_bytes':None if limit==0 else max(0,limit-used),
+            'enabled':r.get('enable') is True,
+            'master_inbound_ids':daily.links(d),
+            'worker_inbound_ids':daily.links(c['bu'][email]) if email in c['bu'] else [],
+            'global_enforcement_verified':False}
+
+
+def verify_result(master,worker,before,email,op,expected,target,*,lab=False,attempts=45):
+    # Only read retries. The master may report success before dirty node push
+    # is completed. Never retry a mutation or accept unexpected membership.
+    api=daily.UserAPI(master)
+    for i in range(attempts):
+        try:
+            after=capture(master,worker,lab=lab)
+        except (ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+            if i+1<attempts:
+                time.sleep(1)
+                continue
+            raise
+        require(baseline(after,exclude=email)==baseline(before,exclude=email),
+                '其他用户、固定入站或节点映射发生变化。')
+        require(email in after['au'],'主面板未找到操作用户。')
+        d=after['au'][email]
+        require(daily.links(d)==target,'主面板授权与目标不符。')
+        record=d['client']
+        if op=='add':
+            boot.verify_client(expected,record)
+        else:
+            old=before['au'][email]['client']
+            require(all(record.get(k)==old.get(k) for k in daily.AUTH+('id',)),
+                    '原有认证信息变化。')
+            require(all(record.get(k)==expected.get(k,old.get(k)) for k in daily.POLICY+('enable',)),
+                    '用户策略回读不同。')
+        # capture already checks exact worker associations and per-protocol credentials.
+        return after
+    raise ClusterError('同步未确认。')
+
+
+def precheck(c,email,op,expected,target):
+    require(op in OPS and isinstance(target,list) and target==sorted(set(target)) and bool(target),
+            '操作或授权范围无效。')
+    require(set(target)<=set(c['master'][1]),'存在未知入站。')
+    require(op!='add' or (email not in c['au'] and email not in c['bu']
+                          and len(c['au'])<MAX_USERS and len(c['bu'])<MAX_USERS),'账号已存在或用户数量超限。')
+    require(op=='add' or email in c['au'],'用户不存在。')
+    if op in ('add','permissions'):
+        require(all(c['master'][1][i]['enable'] is True for i in target),
+                '新增授权只允许已启用的入站。')
+    if op=='permissions':
+        record=c['au'][email]['client']
+        for i in target:
+            proto=daily.eligible(c['master'][1][i])
+            keys={'vless':('uuid',),'tuic':('uuid','password'),'trojan':('password',),'hysteria':('auth',)}[proto]
+            require(all(record.get(k) for k in keys),'缺少目标协议认证。')
+            require(proto!='vless' or record.get('flow')==boot.FLOW,'VLESS Flow 不兼容。')
+        old_ids=set(daily.links(c['au'][email]))
+        require(bool(old_ids&set(target)),'至少保留一个现有授权；避免撤销最后关联后丢失账号。')
+
+
+def mutations(api,before,email,op,expected,target,verify):
+    if op=='add':
+        api.write('add',email,{'client':expected,'inboundIds':target})
+    elif op=='permissions':
+        prev=set(daily.links(before['au'][email]))
+        remove=sorted(prev-set(target))
+        add=sorted(set(target)-prev)
+        if remove:
+            api.write('detach',email,{'inboundIds':remove})
+            verify('permissions',{},sorted(prev-set(remove)))
+        if add:
+            api.write('attach',email,{'inboundIds':add})
+    else:
+        api.write('edit',email,expected)
+    return verify(op,expected,target)
+
+
+def execute(master,worker,before,email,op,expected,target):
+    reg.guard()
+    precheck(before,email,op,expected,target)
+    with drafts.lock():
+        cert.private_dir(ROOT)
+        folder=ROOT/before['master'][0]
+        cert.private_dir(folder)
+        journal=folder/'last-operation.json'
+        daily.assert_available(journal)
+        daily.assert_available(reg.ROOT/before['master'][0]/'last-registration.json')
+        for s in (before['master'],before['worker']):
+            daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
+        require(baseline(capture(master,worker))==baseline(before),'确认后配置已变化。')
+        api=daily.UserAPI(master)
+        ma=daily.backup_file(api.backup(),folder)
+        wb=daily.backup_file(daily.UserAPI(worker).backup(),folder)
+        require(baseline(capture(master,worker))==baseline(before),'备份期间配置已变化。')
+        state={'phase':'pending','master':before['master'][0],'worker':before['worker'][0],
+               'operation':op,'target_hash':hashlib.sha256(email.encode()).hexdigest(),
+               'master_backup':str(ma),'worker_backup':str(wb),
+               'plan_hash':boot.digest({'fields':expected,'ids':target})}
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        try:
+            after=mutations(api,before,email,op,expected,target,
+                            lambda o,e,t:verify_result(master,worker,before,email,o,e,t))
+            state['phase']='verified'
+            boot.save_to(journal,state)
+        except BaseException:
+            print('[中止] 主从写入结果可能不完整；保留 pending，禁止自动重试。请核查两台服务器。')
+            raise
+    print('[通过] 主面板及真实从面板的账号策略和入站关联回读一致。')
+    return after
+
+
+def select_pair():
+    master=registry.select_api('主面板')
+    if master is None:
+        return None
+    worker=registry.select_api('已关联从面板')
+    if worker is None:
+        return None
+    return master,worker
+
+
+def cluster_users():
+    print('【主从集中用户管理】独立测试环境；只向主面板提交写入。')
+    pair=select_pair()
+    if pair is None:
+        return
+    master,worker=pair
+    while True:
+        before=capture(master,worker)
+        print('\n1. 用户列表\n2. 新增用户及授权\n3. 修改共享配额及有效期\n4. 启用/禁用\n5. 修改精确授权\n6. 查看用户主面板流量统计\n7. 导出统一订阅配置\n0. 返回')
+        choice=input('请选择：').strip()
+        if choice=='0':
+            return
+        if choice=='1':
+            daily.show_users(daily.UserAPI(master))
+            continue
+        if choice=='7':
+            from unified_profile import export_profile
+            export_profile(master,worker,before)
+            continue
+        if choice not in ('2','3','4','5','6'):
+            print('无效选项。')
+            continue
+        email=boot.name(input('用户标识：').strip())
+        if choice=='6':
+            import json
+            print(json.dumps(quota_report(before,email),ensure_ascii=False,indent=2))
+            print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步，断网及实际超额停用未验收。')
+            continue
+        reg.guard()
+        for i,row in sorted(before['master'][1].items()):
+            print(str(i)+' | '+('从节点' if row.get('nodeId') else '主节点')+' | '+row['protocol']+' | '+str(row['port']))
+        if choice=='2':
+            op='add'
+            target=boot.pick(input('允许入站 ID（逗号分隔）：'),before['master'][1])
+            protocols=[daily.eligible(before['master'][1][i]) for i in target]
+            quota,days,reset,day=daily.policy_input()
+            expected=boot.payload(email,target,protocols,quota,days,reset,day)['client']
+        else:
+            require(email in before['au'],'用户不存在。')
+            target=daily.links(before['au'][email])
+            if choice=='3':
+                op='edit'
+                quota,days,reset,day=daily.policy_input()
+                expected={'totalGB':quota*1024**3,'expiryTime':int(time.time()*1000)+days*86400000 if days else 0,
+                          'trafficReset':reset,'trafficResetDay':day}
+            elif choice=='4':
+                option=input('1 启用 / 2 禁用：').strip()
+                require(option in ('1','2'),'无效选项。')
+                op='enable' if option=='1' else 'disable'
+                expected={'enable':option=='1'}
+            else:
+                op='permissions'
+                expected={}
+                target=boot.pick(input('新的完整授权入站 ID：'),before['master'][1])
+        precheck(before,email,op,expected,target)
+        print('操作：'+op+'；授权入站：'+','.join(map(str,target))+'。')
+        if choice in ('2','3'):
+            print('主面板共享配额 GiB：'+str(quota)+'；有效天数：'+str(days)+'；周期：'+reset)
+        print('只在可重装测试面板执行；主从备份、实际回读，非原子同步。禁止并行编辑。')
+        if input('确认执行？[YES]：').strip()=='YES':
+            execute(master,worker,before,email,op,expected,target)
