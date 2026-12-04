@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Real upstream deployment-publication and dedicated-token contract.
+Only runs on unprivileged GitHub-hosted disposable runners; all addresses local.
+"""
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import time
+
+import panel_contract_lab as lab
+import deploy_wizard as wizard
+
+
+def exercise(panel,origin):
+    selected,_=lab.inbound(panel,'deployment-selected')
+    excluded,_=lab.inbound(panel,'deployment-excluded')
+    lab.create(panel,'deployment-user',selected)
+    panel.request('inbounds/setEnable/'+str(selected),{'enable':True})
+    before=lab.registration.snap(panel.api)
+    lab.check(before[1][selected]['excludeFromSub'] is True,'selected unexpectedly published')
+    lab.check(before[1][excluded]['excludeFromSub'] is True,'excluded unexpectedly published')
+    after=wizard.publish_inbound(panel.api,before,selected)
+    lab.check(after[1][selected]['excludeFromSub'] is False,'selected publication not confirmed')
+    lab.check(after[1][excluded]['excludeFromSub'] is True,'excluded was published')
+    detail=lab.users.detail(panel.user,'deployment-user',after)
+    lab.check(lab.users.links(detail)==[selected],'authorization changed')
+    lab.boot.wait_listener(('tcp',after[1][selected]['port']),attempts=20)
+    lab.trojan(panel,selected,detail['client']['password'],origin,allowed=True)
+    print('LIVE selected publication preserved authorization and actual Trojan data plane',flush=True)
+
+    # A running panel must accept a separately issued named admin token and
+    # retain the old token. Do not print the output or either token.
+    output=panel.cli('setting','-getApiToken','-tokenName','vps-manager-subscription-center','-tokenScope','admin')
+    tokens=[x.partition(':')[2].strip() for x in output.splitlines() if x.startswith('apiToken:')]
+    lab.check(len(tokens)==1 and re.fullmatch(r'[A-Za-z0-9_.~-]{20,512}',tokens[0]) and tokens[0]!=panel.token,
+              'dedicated admin token creation not confirmed')
+    api=lab.inv.ReadAPI('https://'+lab.DOMAIN+':'+str(panel.port)+'/'+panel.path,tokens[0],True)
+    api.context=panel.api.context
+    expected=lab.registration.snap(panel.api)
+    deadline=time.monotonic()+30
+    while True:
+        try:
+            actual=lab.registration.snap(api)
+            lab.check(lab.users.stable(actual)==lab.users.stable(expected),'dedicated token reads different state')
+            lab.registration.validated_users(api,actual)
+            break
+        except (lab.inv.InventoryError,lab.users.UserError):
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(1)
+    lab.check(lab.users.stable(lab.registration.snap(panel.api))==lab.users.stable(expected),
+              'original admin token stopped working')
+    print('LIVE dedicated admin token and original token both read actual panel',flush=True)
+
+
+def main():
+    lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
+              os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.geteuid()!=0,
+              'requires disposable unprivileged GitHub runner')
+    temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+    lab.check(temp.is_dir() and not temp.is_symlink(),'runner temp unavailable')
+    os.umask(0o077)
+    env={k:v for k,v in os.environ.items() if not k.startswith(('XUI_','LD_','NODE_TOKEN_'))}
+    with tempfile.TemporaryDirectory(prefix='vps-deploy-contract-',dir=temp) as tmp:
+        root=pathlib.Path(tmp)
+        archive=root/'release.tar.gz'
+        lab.panel.download(lab.panel.UPSTREAM+'/x-ui-linux-amd64.tar.gz',archive,lab.panel.MAX_ARCHIVE)
+        lab.check(lab.panel.file_sha(archive)==lab.SHA,'release SHA256 mismatch')
+        unpack=root/'unpack'
+        unpack.mkdir()
+        source=lab.panel.unpack(archive,unpack)
+        with lab.origin() as origin,lab.LabPanel(source,root/'panel',env,origin.server_address[1]) as panel:
+            exercise(panel,origin)
+    print('LIVE DEPLOYMENT CONTRACT PASSED (isolated panel only)',flush=True)
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as exc:
+        # Avoid raw API responses, command output, private paths and tokens.
+        print('LIVE DEPLOYMENT CONTRACT FAILED ('+type(exc).__name__+')',file=sys.stderr)
+        sys.exit(1)
