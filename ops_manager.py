@@ -78,28 +78,25 @@ def config_paths():
     root=pathlib.Path('/etc/vps-manager')
     files=[pathlib.Path(p) for p in manager.FILES if p!=str(root)]
     if root.is_dir() and not root.is_symlink():
-        files.extend(p for p in root.iterdir() if p!=cert.ROOT)
+        files.extend(p for p in root.iterdir() if p not in (cert.ROOT,ROOT))
+    if ROOT.is_dir() and not ROOT.is_symlink():
+        files.extend(p for p in ROOT.iterdir() if p.name!='panel-packages' and not p.name.endswith('.lock') and p.name!='lock')
     files.extend([cert.CONFIG,cert.CREDS,UNITDIR/(NAME+'.timer'),UNITDIR/(NAME+'.service')])
     return files
 
 def backup_once(keep):
-    with center.locked(),drafts.lock():
+    with cert.locked(),center.locked(),drafts.lock():
         entries=monitor.target_entries()
         if entries:
             import online_subscription as online
             import cluster_transition as transition
             before=online.signature(online.capture(center.load())) if os.path.lexists(center.CONFIG) else None
         else: before=None
-        p=backup.build(entries,config_paths())
-        # If the topology changed during the independent snapshots, quarantine
-        # instead of counting this batch towards retention.
-        try:
+        def verify_targets():
             if before is not None:
                 require(online.signature(online.capture(center.load()))==before,'备份期间受管配置变化。')
             require(monitor.target_entries()==entries,'备份期间目标连接变化。')
-        except BaseException:
-            os.rename(p,p.with_name('quarantine-'+p.name))
-            raise
+        p=backup.build(entries,config_paths(),validate_before_publish=verify_targets)
         # Preserve a referenced restore source even after it ages out.
         from ops_restore import STATE as restore_state
         protected=set()
@@ -175,7 +172,7 @@ def disable():
         print('[成功] 已停止后续任务，不删除备份。');return True
 
 def due(data,day,hour):
-    return data['enabled'] and data['last_backup_day']!=day and hour>=data['backup_hour']
+    return data['enabled'] and (data['last_backup_day'] is None or data['last_backup_day']<day) and hour>=data['backup_hour']
 
 def scheduled():
     with locked():

@@ -130,7 +130,7 @@ def verify(folder):
         require(db_info(folder/p['file'])==p['guid'],'备份身份不符。');seen.add(p['guid'])
     return m
 
-def build(entries,config_paths,*,root=None,local_db=None,apis=None):
+def build(entries,config_paths,*,root=None,local_db=None,apis=None,validate_before_publish=None):
     root=ROOT if root is None else root;local_db=DB if local_db is None else local_db
     cert.private_dir(root)
     require(shutil.disk_usage(root).free>=256*1024**2,'备份磁盘空间不足。')
@@ -166,6 +166,9 @@ def build(entries,config_paths,*,root=None,local_db=None,apis=None):
         boot.save_to(d/'manifest.json',m,initial=True);verify(d)
         for q in sorted((x for x in d.rglob('*') if x.is_dir()),key=lambda x:-len(x.parts)): sync_dir(q)
         sync_dir(d)
+        # A failed or interrupted final topology check never creates a visible bundle.
+        if validate_before_publish is not None:
+            validate_before_publish()
         out=root/('bundle-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(6))
         require(not os.path.lexists(out),'备份名称冲突。');os.rename(d,out);sync_dir(root);return out
 
@@ -176,13 +179,16 @@ def list_bundles(root=None):
 def retention(keep,*,root=None,protected=()):
     root=ROOT if root is None else root
     require(type(keep) is int and 2<=keep<=90,'保留份数必须为2～90。')
-    valid=[]
+    groups={}
     for p in list_bundles(root):
-        try: verify(p);valid.append(p)
+        try:
+            m=verify(p)
+            key=(m['scope'],tuple(sorted(x['guid'] for x in m['panels'])))
+            groups.setdefault(key,[]).append(p)
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,monitor.OpsError): print('[警告] 损坏备份不自动删除。')
     # Invalid bundles and unrelated directories are never pruned.
     removed=0
-    for p in valid[keep:]:
+    for p in (p for group in groups.values() for p in group[keep:]):
         if p.name in protected: continue
         require(p.parent==root and re.fullmatch(NAME,p.name),'保留路径异常。');shutil.rmtree(p);removed+=1
     sync_dir(root);return removed

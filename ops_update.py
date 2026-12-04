@@ -137,11 +137,26 @@ def pinned_versions(unitdir=pathlib.Path('/etc/systemd/system')):
         require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'受管单元路径异常。')
         require(s.st_size<=128*1024,'受管单元过大。')
         raw=p.read_text()
-        versions.update(re.findall(r'/opt/vps-manager/releases/(\d+\.\d+\.\d+)/',raw))
+        found=set(re.findall(r'/opt/vps-manager/releases/(\d+\.\d+\.\d+)/',raw))
         if '/opt/vps-manager/' in raw:
-            require('/opt/vps-manager/current' not in raw,'发现动态版本服务路径，禁止切换。')
+            require('/opt/vps-manager/current' not in raw and found,'发现动态或未知版本服务路径，禁止切换。')
         drop=unitdir/(p.name+'.d')
         require(not os.path.lexists(drop),'受管单元存在附加配置。')
+        # Firewall boot code is deliberately independent and immutable.
+        # Keep the exact recorded old unit and release, never reload rules.
+        if p.name=='vps-manager-firewall.service' and found:
+            import firewall_persist as fw
+            from managed_panel import unit_exact
+            manifest=fw.read_manifest()
+            script=pathlib.Path(manifest['script'])
+            require(script.parent.parent==RELEASES and script.name=='firewall_persist.py'
+                    and found=={script.parent.name},'旧防火墙固定路径与记录不同。')
+            require(raw==fw.unit_text(script),'旧防火墙单元内容不同。')
+            unit_exact(p,raw)
+            release_files(script.parent)
+            require(script.is_file(),'旧防火墙程序缺失。')
+            continue
+        versions.update(found)
     return versions
 
 def config_digest():
@@ -162,6 +177,14 @@ def atomic_link(target):
         p=pathlib.Path(tmp)/'link';p.symlink_to(target)
         os.replace(p,CURRENT);backup.sync_dir(ROOT)
 
+def cli_probe(release):
+    import subprocess
+    p=subprocess.run(['/usr/bin/python3','-I','-B','-c',
+        'import sys;sys.path.insert(0,sys.argv[1]);import manager;print(manager.VERSION)',str(release)],
+        capture_output=True,text=True,timeout=30,env={'PATH':'/usr/bin:/bin','HOME':'/root','LC_ALL':'C'})
+    require(p.returncode==0 and p.stdout.strip()==release.name,'已审核 CLI 导入或版本探测失败。')
+
+
 def switch():
     with ops.locked():
         old=current_release()
@@ -174,6 +197,8 @@ def switch():
         print('激活 '+old.name+' → '+v+'；仅切换 CLI，不重启面板。')
         if input('确认切换？[YES]：').strip()!='YES': return False
         require(current_release()==old and read_release(new)==m and pinned_versions()<={v},'确认期间版本或服务变化。')
+        cli_probe(new)
+        require(read_release(new)==m,'新版本探测期间文件变化。')
         record={'schema':1,'phase':'pending','old':old.name,'new':v,'old_files':release_files(old),
                 'new_files':m['files'],'config_digest':config_digest()}
         boot.save_to(STATE,record,initial=not os.path.lexists(STATE))
@@ -193,6 +218,8 @@ def rollback():
                 and pinned_versions()<={old.name},'配置或固定服务已变化，禁止盲目回滚。')
         if input('仅回滚 CLI 到 '+old.name+'？[YES]：').strip()!='YES': return False
         require(config_digest()==rec['config_digest'] and pinned_versions()<={old.name},'确认期间配置变化。')
+        cli_probe(old)
+        require(release_files(old)==rec['old_files'] and release_files(new)==rec['new_files'],'回滚前版本文件变化。')
         atomic_link(old);require(current_release()==old,'回滚后链接核验失败。')
         rec['phase']='rolled-back';boot.save_to(STATE,rec)
         print('[成功] CLI 回滚；未回退面板数据。');return True

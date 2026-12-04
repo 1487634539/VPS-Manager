@@ -8,13 +8,32 @@ stage_only=false
 work=''; trap '[[ -z "$work" ]] || rm -rf -- "$work"' EXIT
 if [[ ${1:-} == --remote ]]; then
   repo=${2:-}; rev=${3:-}; sha=${4:-}
-  if [[ ${5:-} == --stage-only ]]; then stage_only=true; elif [[ $# != 4 ]]; then echo '未知参数'; exit 1; fi
+  if [[ ${5:-} == --stage-only && $# == 5 ]]; then stage_only=true; elif [[ $# != 4 ]]; then echo '未知参数'; exit 1; fi
   [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $rev =~ ^[a-f0-9]{40}$ && $sha =~ ^[a-f0-9]{64}$ ]] || { echo '用法：install.sh --remote OWNER/REPO 40位commit 64位归档SHA256'; exit 1; }
   command -v curl >/dev/null; command -v sha256sum >/dev/null
   work=$(mktemp -d)
-  curl --proto '=https' --tlsv1.2 -fLsS --max-time 180 "https://codeload.github.com/$repo/tar.gz/$rev" -o "$work/source.tar.gz"
+  curl --proto '=https' --tlsv1.2 -fLsS --max-time 180 --max-filesize 67108864 "https://codeload.github.com/$repo/tar.gz/$rev" -o "$work/source.tar.gz"
   printf '%s  %s\n' "$sha" "$work/source.tar.gz" | sha256sum -c -
-  mkdir "$work/src"; tar -xzf "$work/source.tar.gz" --strip-components=1 -C "$work/src" --no-same-owner --no-same-permissions
+  mkdir "$work/src"
+  # Validate the entire archive before extracting only top-level code.
+  python3 - "$work/source.tar.gz" "$work/src" "${repo##*/}-$rev" <<'PY'
+import pathlib,re,sys,tarfile
+archive,dest,prefix=sys.argv[1:]
+seen=set();total=0;count=0
+with tarfile.open(archive,'r:gz') as t:
+    for m in t:
+        p=pathlib.PurePosixPath(m.name)
+        count+=1;total+=m.size
+        if (count>20000 or total>256*1024**2 or not p.parts or p.parts[0]!=prefix or
+            p.is_absolute() or '..' in p.parts or str(p) in seen or m.issparse() or not (m.isfile() or m.isdir())):
+            raise SystemExit('发布包路径、类型或大小异常')
+        seen.add(str(p))
+        if not m.isfile() or len(p.parts)!=2 or not (p.name=='VERSION' or re.fullmatch(r'[a-z][a-z0-9_]*\.py',p.name)):
+            continue
+        if m.size>4*1024**2: raise SystemExit('发布代码超限')
+        with t.extractfile(m) as source, (pathlib.Path(dest)/p.name).open('xb') as out:
+            out.write(source.read())
+PY
   src=$work/src
 else
   if [[ ${1:-} == --stage-only && $# == 1 ]]; then stage_only=true; elif [[ $# != 0 ]]; then echo '未知参数'; exit 1; fi

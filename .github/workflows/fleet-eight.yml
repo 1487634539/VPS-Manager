@@ -5,6 +5,8 @@ on:
     branches: [main, dev/v0.8.0, dev/v0.9.0]
     paths:
       - 'VERSION'
+      - 'ops_backup.py'
+      - 'ops_monitor.py'
       - 'managed_fleet.py'
       - 'cluster_transition.py'
       - 'cluster_users.py'

@@ -107,6 +107,20 @@ class Backup(unittest.TestCase):
         self.assertTrue(bad.exists() and unrelated.exists())
         self.assertEqual(len(b.list_bundles(self.store)),3)
 
+    def test_failed_final_check_never_publishes(self):
+        with self.assertRaises(m.OpsError):
+            b.build([],[],root=self.store,local_db=self.src,
+                    validate_before_publish=lambda: m.require(False,'topology changed'))
+        self.assertEqual(b.list_bundles(self.store),[])
+
+    def test_retention_keeps_distinct_identity_sets(self):
+        old=[self.bundle() for _ in range(3)]
+        other=make_db(self.root/'other.db','different')
+        new=[b.build([],[],root=self.store,local_db=other) for _ in range(3)]
+        self.assertEqual(b.retention(2,root=self.store),2)
+        self.assertEqual(sum(x.exists() for x in old),2)
+        self.assertEqual(sum(x.exists() for x in new),2)
+
     def test_retention_protects_recovery_source(self):
         bundles=sorted([self.bundle() for _ in range(4)])
         self.assertEqual(b.retention(2,root=self.store,protected={bundles[0].name}),1)
@@ -167,6 +181,7 @@ class Scheduler(unittest.TestCase):
         self.assertTrue(o.due(p,'2026-12-04',4))
         self.assertFalse(o.due(dict(p,last_backup_day='2026-12-04'),'2026-12-04',23))
         self.assertFalse(o.due(dict(p,enabled=False),'2026-12-04',23))
+        self.assertFalse(o.due(dict(p,last_backup_day='2026-12-05'),'2026-12-04',23))
 
     def test_policy_validation(self):
         for patchval in ({'keep':1},{'backup_hour':24},{'script':'/tmp/test.py'},{'enabled':1}):
