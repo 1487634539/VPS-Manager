@@ -18,18 +18,19 @@ else
   [[ $# == 0 ]] || { echo '未知参数'; exit 1; }
   src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
-[[ -f $src/VERSION && -f $src/manager.py ]] || { echo '源文件缺失'; exit 1; }
+[[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py ]] || { echo '源文件缺失'; exit 1; }
 version=$(cat "$src/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-python3 -m py_compile "$src/manager.py"
+python3 -m py_compile "$src/manager.py" "$src/preflight.py"
 install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases
 install -d -m 0700 /etc/vps-manager /var/backups/vps-manager
 release="/opt/vps-manager/releases/$version"
 if [[ -e $release ]]; then
-  cmp -s "$src/manager.py" "$release/manager.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
+  cmp -s "$src/manager.py" "$release/manager.py" && cmp -s "$src/preflight.py" "$release/preflight.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
 else
   stage=$(mktemp -d /opt/vps-manager/releases/.stage.XXXXXX)
   chmod 0755 "$stage"
   install -m 0755 "$src/manager.py" "$stage/manager.py"
+  install -m 0644 "$src/preflight.py" "$stage/preflight.py"
   install -m 0644 "$src/VERSION" "$stage/VERSION"
   mv -T "$stage" "$release"
 fi
