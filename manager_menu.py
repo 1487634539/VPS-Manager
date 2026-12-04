@@ -2,7 +2,7 @@
 GROUPS=(
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
-  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
+  ('继续未完成部署','deploy-run'),('批量计划只读校验','deploy-plan-check'),('从批量计划导入并部署','deploy-import'),('一键交付检查','release-check'),('交付检查 JSON 输出','release-check-json'),('汇总主从交付报告','release-fleet-check'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
@@ -35,9 +35,9 @@ GROUPS=(
   ('持久化状态','firewall-persist-status'),('停止开机任务','firewall-persist-disable'),
   ('移除运行规则','firewall-rollback'))),
  ('备份管理',(
-  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
+  ('受管全量备份','ops-backup'),('备份完整性校验','ops-verify'),('集群备份恢复预检','release-recovery-check'),('隔离恢复演练','ops-restore-stage'),('独立测试面板受控恢复','ops-restore-local'),('旧版单机归档','backup'),)),
  ('工具设置及高级诊断',(
-  ('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('独立测试面板同版本维修','ops-panel-repair'),('同版本面板程序包回滚','ops-panel-rollback'),('角色与 API 模式','setup'),('部署预检','preflight'),
+  ('升级状态（只读）','upgrade-status'),('升级检查及下一步','upgrade-next'),('迁移运维定时器','ops-migrate-timer'),('工具更新包校验暂存','ops-update-stage'),('单机/从机固定服务迁移','ops-migrate-services'),('激活已暂存工具版本','ops-update-switch'),('工具 CLI 受控回滚','ops-update-rollback'),('面板版本兼容检查','ops-panel-check'),('已审查面板包暂存','ops-panel-stage'),('独立测试面板同版本维修','ops-panel-repair'),('同版本面板程序包回滚','ops-panel-rollback'),('角色与 API 模式','setup'),('部署预检','preflight'),
   ('系统初始化','system-init'),('API 只读检查','api-check'),
   ('3X-UI 安装','panel-install'),('3X-UI 状态','panel-status'),
   ('独立创建部署计划','deploy-plan')))
@@ -54,6 +54,21 @@ def choose(items,ask):
     return int(value)
 
 
+# Shortcut aliases are separate from the unique canonical command mapping.
+# Keep the old nine menu numbers stable for existing operators.
+QUICK=(
+ ('Q1','开始或继续部署','deploy-start'),
+ ('Q2','交付检查','release-check'),
+ ('Q3','集群生命周期','fleet-menu'),
+ ('Q4','集中用户','cluster-users'),
+ ('Q5','本机用户','users'),
+ ('Q6','在线订阅','subscription-center'),
+ ('Q7','健康巡检','ops-audit'),
+ ('Q8','升级下一步','upgrade-next'),
+ ('Q9','批量计划导入','deploy-import'),
+)
+
+
 def show(version,run,ask=None):
     ask=input if ask is None else ask
     try:
@@ -61,8 +76,14 @@ def show(version,run,ask=None):
             print('\n=== VPS-Manager '+version+' ===')
             for i,(name,_) in enumerate(GROUPS,1):
                 print(str(i)+'. '+name)
+            print('快捷：'+' / '.join(k+' '+label for k,label,_ in QUICK))
             print('0. 退出')
-            choice=choose(GROUPS,ask)
+            value=ask('请选择：').strip()
+            actions={k:a for k,_,a in QUICK}
+            if value.upper() in actions:
+                run(actions[value.upper()])
+                continue
+            choice=choose(GROUPS,lambda _:value)
             if choice==0:
                 return 0
             if choice is None:

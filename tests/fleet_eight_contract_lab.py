@@ -15,6 +15,7 @@ import online_subscription as online
 import cluster_transition as transition
 import ops_backup as backup
 import ops_monitor as monitor
+import release_readiness as readiness
 from unittest.mock import patch
 
 
@@ -92,6 +93,12 @@ def exercise(master,workers,origin):
         bundle=backup.build(cfg['panels'],[],root=store,apis=clients,validate_before_publish=final)
         manifest=backup.verify(bundle)
         lab.check(len(manifest['panels'])==8 and {x['guid'] for x in manifest['panels']}=={e['guid'] for e in cfg['panels']},'fleet backup identity mismatch')
+        lab.check(readiness.matching_bundle(manifest,cfg['panels']),'release recovery preflight identity mismatch')
+        try:
+            readiness.matching_bundle(manifest,cfg['panels'][:-1])
+            raise RuntimeError('incomplete fleet recovery accepted')
+        except monitor.OpsError:
+            pass
         stage=backup.recovery_stage(bundle,root=store)
         lab.check(backup.verify(stage)==manifest,'fleet recovery copy mismatch')
         wrong=[*clients[:-1],clients[0]]

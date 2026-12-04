@@ -104,16 +104,23 @@ def stage_archive(archive,commit,digest,*,releases=RELEASES,required=None):
         dest=releases/v
         require(not os.path.lexists(dest),'目标版本已存在；拒绝覆盖。')
         boot.save_to(d/'release-manifest.json',{'schema':1,'commit':commit,'archive_sha256':digest,'files':files},initial=True)
+        # The caller uses umask 077; mkdir(0755) alone leaves mode 0700.
+        # DynamicUser subscription services must traverse the published release.
+        d.chmod(0o755)
         backup.sync_dir(d);os.rename(d,dest);backup.sync_dir(releases)
         return dest
 
 def read_release(p):
-    trusted_dir(p)
+    trusted_dir(ROOT);trusted_dir(RELEASES);trusted_dir(p)
     require(p.parent==RELEASES and version(p/'VERSION')==p.name,'版本路径异常。')
+    require(all(x.stat().st_mode&0o001 for x in (ROOT,RELEASES,p)),
+            '版本目录无法供非 root 服务访问；请按核验安装手册处理，禁止切换。')
     m=boot.private_json(p/'release-manifest.json')
     require(m.get('schema')==1 and ((m.get('commit') is None and m.get('archive_sha256') is None) or
             (re.fullmatch(r'[0-9a-f]{40}',m.get('commit','')) and re.fullmatch(r'[0-9a-f]{64}',m.get('archive_sha256',''))))
             and m.get('files')==release_files(p),'暂存版本文件摘要变化。')
+    require(all((p/name).stat().st_mode&0o004 for name in m['files']),
+            '版本代码不可供非 root 服务读取，禁止切换。')
     return m
 
 def stage():
@@ -205,19 +212,35 @@ def cli_probe(release):
     require(p.returncode==0 and p.stdout.strip()==release.name,'已审核 CLI 导入或版本探测失败。')
 
 
-def migration_guard():
-    for path in (ops.ROOT/'fixed-service-migration.json',pathlib.Path('/etc/vps-manager/fleet-service-upgrade-0.9.0.json')):
-        if os.path.lexists(path):
+def migration_guard(*,exclude=None):
+    paths=(ops.ROOT/'fixed-service-migration.json',ops.ROOT/'fixed-service-migration-1.0.0.json',
+           ops.ROOT/'timer-migration-1.0.0.json',pathlib.Path('/etc/vps-manager/fleet-service-upgrade.json'),
+           pathlib.Path('/etc/vps-manager/fleet-service-upgrade-0.9.0.json'),
+           pathlib.Path('/etc/vps-manager/fleet-service-upgrade-1.0.0.json'))
+    for path in paths:
+        if path!=exclude and os.path.lexists(path):
             require(boot.private_json(path).get('phase')=='verified','固定服务迁移未确认，禁止切换版本。')
+    # Do not switch code during unrelated uncertain writes. These are fixed
+    # private journals; no user-controlled paths or automatic reconciliation.
+    gates=((pathlib.Path('/etc/vps-manager/deploy-plan.json'),('complete','handoff')),
+           (pathlib.Path('/etc/vps-manager/cluster-transition.json'),('ready',)),
+           (ops.ROOT/'local-restore.json',('verified',)),
+           (ops.ROOT/'panel-maintenance.json',('verified','rolled-back')))
+    for path,phases in gates:
+        if os.path.lexists(path):
+            state=boot.private_json(path)
+            require(state.get('phase') in phases or
+                    (path.name=='deploy-plan.json' and state.get('phase')=='ready' and state.get('next')==0),
+                    '存在未完成部署、集群维护、恢复或面板维修；先在原版本核验。')
 
 
-def switch():
+def switch(*,target=None):
     with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         migration_guard()
         old=current_release()
         require(not os.path.lexists(STATE) or boot.private_json(STATE).get('phase') in ('verified','rolled-back'),
                 '上次更新尚未确认，禁止覆盖。')
-        v=input('待激活的已暂存版本：').strip()
+        v=input('待激活的已暂存版本：').strip() if target is None else target
         require(re.fullmatch(VERSION,v) and version_key(v)>version_key(old.name),'仅允许显式提升版本。')
         new=RELEASES/v;m=read_release(new)
         require(pinned_versions()<={v},'存在旧固定路径服务；先使用新版对应迁移命令完成核验，不自动替换服务。')

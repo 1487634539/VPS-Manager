@@ -1,0 +1,86 @@
+name: Isolated pinned remote installation and candidate bundle
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev/v1.0.0]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify immutable source against checked-out Git tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          fixture="$RUNNER_TEMP/rc-fixture"
+          mkdir -p "$fixture/old" "$fixture/bundle"
+          git archive 3efd5cacf89c692b643fa43da197d655d209d881 | tar -x -C "$fixture/old"
+          rev=$(git rev-parse HEAD)
+          [[ $rev == "$GITHUB_SHA" && $(cat VERSION) == 1.0.0 ]]
+          curl --proto '=https' --tlsv1.2 -fLsS --max-time 180 --max-filesize 67108864 \
+            "https://codeload.github.com/1487634539/VPS-Manager/tar.gz/$rev" -o "$fixture/bundle/source.tar.gz"
+          git archive --prefix="VPS-Manager-$rev/" HEAD >"$fixture/git.tar"
+          python3 - "$fixture/bundle/source.tar.gz" "$fixture/git.tar" "$rev" <<'PY'
+          import hashlib,pathlib,sys,tarfile
+          def inventory(path,mode):
+              seen=set();result={};total=0
+              with tarfile.open(path,mode) as t:
+                  for m in t:
+                      p=pathlib.PurePosixPath(m.name)
+                      total+=m.size
+                      assert len(seen)<20000 and total<=256*1024**2
+                      assert p.parts and p.parts[0]=='VPS-Manager-'+sys.argv[3]
+                      assert not p.is_absolute() and '..' not in p.parts and str(p) not in seen
+                      assert not m.issparse() and (m.isdir() or m.isfile())
+                      seen.add(str(p))
+                      if m.isfile():
+                          with t.extractfile(m) as f:
+                              result[str(p)]=hashlib.file_digest(f,'sha256').hexdigest()
+              return result
+          assert inventory(sys.argv[1],'r:gz')==inventory(sys.argv[2],'r:'),'remote archive differs from Git tree'
+          print('Pinned public archive file hashes match checked-out Git tree')
+          PY
+          cp install.sh "$fixture/bundle/install.sh"
+          printf '%s\n' "$rev" >"$fixture/bundle/COMMIT"
+          (cd "$fixture/bundle" && sha256sum source.tar.gz install.sh COMMIT >SHA256SUMS)
+          sha=$(head -n1 "$fixture/bundle/SHA256SUMS" | cut -d ' ' -f1)
+          {
+            printf 'VPS-Manager 1.0.0 — isolated acceptance candidate, NOT production release\n'
+            printf 'Commit: %s\n' "$rev"
+            printf 'Source SHA256: %s\n' "$sha"
+            printf 'Verify extracted bundle: sha256sum -c SHA256SUMS\n'
+            printf 'Fresh disposable test VPS (root):\n'
+            printf 'bash install.sh --remote 1487634539/VPS-Manager %s %s\n' "$rev" "$sha"
+            printf 'Existing isolated 0.9.0 test VPS: append --stage-only, then run\n'
+            printf 'python3 /opt/vps-manager/releases/1.0.0/manager.py upgrade-status\n'
+            printf 'python3 /opt/vps-manager/releases/1.0.0/manager.py upgrade-next\n'
+            printf 'CI digest is a build record, not an independent signature; review the commit and trusted run before using it.\n'
+            printf 'External DNS/CA, reboot, actual weekly boundary, production recovery and in-use service migration remain unverified.\n'
+          } >"$fixture/bundle/CANDIDATE.txt"
+          cat "$fixture/bundle/CANDIDATE.txt"
+      - name: Actual remote install and old staging repair in Debian 12 and 13
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/rc-fixture"
+          cp tests/remote_install_contract.sh "$fixture/remote_install_contract.sh"
+          for debian in 12 13; do
+            for scenario in fresh upgrade; do
+              echo "Debian $debian: $scenario"
+              docker run --rm -e VPS_OPS_LAB=1 -v "$fixture:/fixture:ro" "debian:$debian" \
+                bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 systemd ca-certificates curl >/dev/null && bash /fixture/remote_install_contract.sh "$1"' _ "$scenario"
+            done
+          done
+      - name: Upload isolated acceptance bundle only after all remote tests pass
+        uses: actions/upload-artifact@v4
+        with:
+          name: vps-manager-1.0.0-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/rc-fixture/bundle/
+          if-no-files-found: error
+          retention-days: 90

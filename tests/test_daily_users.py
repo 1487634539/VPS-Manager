@@ -22,6 +22,14 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(len(names),len(set(names)))
         self.assertEqual(set(names),set(manager.ACTIONS))
 
+    def test_quick_shortcuts_keep_numbering(self):
+        run=Mock()
+        answers=iter(['q4','Q2','Q9','4','1','0','0'])
+        self.assertEqual(m.show('test',run,lambda _:next(answers)),0)
+        self.assertEqual([c.args[0] for c in run.call_args_list],['cluster-users','release-check','deploy-import','users'])
+        import manager
+        self.assertTrue(all(a in manager.ACTIONS for _,_,a in m.QUICK))
+
     def test_eof(self):
         self.assertEqual(m.show('test',Mock(),Mock(side_effect=EOFError)),0)
 
