@@ -9,6 +9,7 @@ import pathlib
 import re
 import time
 import http.client
+import ssl
 
 import daily_users as daily
 import existing_inventory as inv
@@ -160,8 +161,12 @@ def save(state,initial=False):
 
 
 def new_state(plan):
-    return {'schema':2 if 'options' in plan else 1,'version':NEW_VERSION if 'options' in plan else VERSION,'machine':machine(),'plan':validate(plan),
-            'plan_hash':boot.digest(plan),'next':0,'phase':'ready','history':[],'trial_id':None}
+    state={'schema':2 if 'options' in plan else 1,'version':NEW_VERSION if 'options' in plan else VERSION,
+           'machine':machine(),'plan':validate(plan),'plan_hash':boot.digest(plan),
+           'next':0,'phase':'ready','history':[],'trial_id':None}
+    if state['schema']==2:
+        state['pending_since']=None
+    return state
 
 
 def read_state():
@@ -176,6 +181,10 @@ def read_state():
     require(s.get('phase') in ('ready','waiting','pending','complete','handoff'),'部署状态无效。')
     require((n==len(seq))==(s['phase'] in ('complete','handoff')),'部署结束状态不一致。')
     require(s['phase']!='waiting' or seq[n] in CHECKPOINTS,'等待状态不对应人工检查点。')
+    if s['schema']==2:
+        when=s.get('pending_since')
+        require((s['phase']=='pending' and type(when) is int and 0<when<=int(time.time())) or
+                (s['phase']!='pending' and when is None),'未确认步骤时间记录异常。')
     trial=s.get('trial_id')
     require(trial is None or isinstance(trial,str) and re.fullmatch(r'[0-9a-f]{16}',trial),'试运行 ID 无效。')
     return s
@@ -457,6 +466,8 @@ def stage(step,s,token,dns_apply,dns_plan,backup):
         rows=boot.empty_catalog(api)
         expected={x[0]:p['prefix']+'-'+x[1] for x in drafts.SPECS}
         require(all(r.get('remark')==expected.get(r.get('protocol')) and r.get('shareAddr')==d['node'] for r in rows.values()),'入站与集中部署计划不符。')
+        if 'options' in p:
+            rows=verify_drafts(p,api)
         ids=sorted(i for i,r in rows.items() if r['protocol'] in p['protocols'])
         require(len(ids)==len(p['protocols']),'无法确定授权协议的实际入站 ID。')
         vals={'模式 [1 半自动指引/2 自动创建初始用户]（默认 1）：':'2',
@@ -529,6 +540,20 @@ def verify_drafts(p,api):
     return rows
 
 
+def verify_user_policy(p,record,*,pending_since=None):
+    require(record.get('email')==p['user'] and record.get('enable') is True and
+            record.get('totalGB')==p['quota']*1024**3 and
+            record.get('trafficReset')==p['reset'] and
+            record.get('trafficResetDay')==p['reset_day'],'初始用户配额、重置或启用状态与计划不同。')
+    expiry=record.get('expiryTime')
+    require(type(expiry) is int and (expiry==0 if p['days']==0 else expiry>int(time.time()*1000)),
+            '用户有效期已变化或过期。')
+    if p['days'] and pending_since is not None:
+        duration=p['days']*86400000
+        require(pending_since*1000+duration-1000<=expiry<=time.time()*1000+duration,
+                '用户到期时间与本次计划不符。')
+
+
 def initial_publication(p,api):
     # Compare every local inbound and exact user authorization. Permit only
     # the publication bit to differ from the initial activation journal.
@@ -546,6 +571,7 @@ def initial_publication(p,api):
     record=boot.attached(api,state['email'],ids)
     require(boot.client_digest(record)==state['client_hash'] and record.get('enable') is True,
             '初始用户已改变。')
+    verify_user_policy(p,record)
     boot.check_membership(rows,record,ids)
     for i,r in rows.items():
         require(r['enable']==(i in ids) and (i in ids or r['excludeFromSub'] is True)
@@ -667,7 +693,7 @@ def verify_center(p,cfg,state,token):
     c=online.capture(cfg)
     nodes,_=online.authorized_nodes(cfg,c,p['user'],cfg['accounts'][p['user']])
     conn=inv.DirectHTTPS(cfg['domain'],cfg['port'],dial_host=cfg['bind'],timeout=90,
-                         context=__import__('ssl').create_default_context())
+                         context=ssl.create_default_context())
     try:
         conn.request('GET','/v1/'+token+'/direct',headers={'Host':cfg['domain']+':'+str(cfg['port'])})
         response=conn.getresponse()
@@ -697,9 +723,13 @@ def existing_center_token(p,cfg):
     raise DeployError('没有与当前账号匹配的私有链接文件；禁止猜测或轮换。')
 
 
-def reconcile_evidence(step,p):
+def reconcile_evidence(step,p,*,pending_since=None,dns_verify=None,token=None):
     # Only strong positive postconditions are allowed. No retry, no
     # acceptance of an absent resource as proof a write never happened.
+    if step.startswith('dns:'):
+        require(dns_verify is not None and token is not None,'DNS 恢复需独立 API 读取。')
+        domain=p['domains'][step.split(':')[1]]
+        return dns_verify(p['zone'],domain,p['ip'],token())
     if step=='yaml-dependency':
         return init.installed('python3-yaml')
     if step=='firewall-persist':
@@ -710,6 +740,12 @@ def reconcile_evidence(step,p):
         lineage=cert.CONFIG/'renewal'/(domain+'.conf')
         require(lineage.is_file() and not lineage.is_symlink(),'缺少本工具续签记录。')
         return cert.inspect_pair(cert.CONFIG/'live'/domain,domain)['valid']
+    if step=='cert-timer':
+        for name,content in cert.unit_contents().items():
+            require(init.read_regular(cert.UNITDIR/name)==content,'证书续签单元不同。')
+        require(cert.ok(['systemctl','is-active',cert.UNIT+'.timer'])=='active' and
+                cert.ok(['systemctl','is-enabled',cert.UNIT+'.timer'])=='enabled','证书续签定时器未确认。')
+        return True
     if step=='panel':
         api,info=local_api(p)
         require(not inv.rows(api.get('inbounds/options')) and not inv.rows(api.get('clients/list')),
@@ -721,6 +757,35 @@ def reconcile_evidence(step,p):
     if step=='drafts':
         api,info=local_api(p)
         verify_drafts(p,drafts.API(info))
+        return True
+    if step=='client':
+        api,info=local_api(p)
+        state=boot.private_json(boot.STATE)
+        require(state.get('phase')=='client-created' and state.get('pending') is None and
+                state.get('email')==p['user'] and state.get('enabled')==[],'初始用户创建未完整确认。')
+        local=drafts.API(info)
+        rows=boot.ready(local,state,[])
+        require({rows[i]['protocol'] for i in state['ids']}==set(p['protocols']),'授权范围与计划不同。')
+        require(not p['days'] or pending_since is not None,'旧计划未记录创建时间，不能确认有限期用户。')
+        verify_user_policy(p,boot.attached(local,p['user'],state['ids']),pending_since=pending_since)
+        return True
+    if step=='subscription':
+        api,info=local_api(p)
+        local=drafts.API(info,allow_settings=True)
+        sub.state_ready(local)
+        preview=boot.private_json(sub.STATE)
+        domain=p['domains']['subscription']
+        require(preview.get('phase')=='local-preview' and preview.get('domain')==domain,'订阅预览未完整确认。')
+        actual=sub.read_settings(local)
+        keys=preview['settings_keys']
+        require(boot.digest({k:actual[k] for k in keys})==preview['settings_hash'] and
+                actual.get('subTitle')==p['prefix'] and actual.get('subDomain')==domain and
+                boot.digest(json.loads(actual['subClashRules']))==preview['template_hash'],
+                '订阅设置与本次计划或已确认记录不同。')
+        require(panel.cmd(['systemctl','is-active','x-ui'])=='active','面板未运行。')
+        panel.listeners_check()
+        panel.tls_probe(info['domain'],cert.CONFIG/'live'/info['domain'])
+        sub.verify_local_tls(domain,cert.CONFIG/'live'/domain)
         return True
     if step=='activate':
         api,info=local_api(p)
@@ -758,18 +823,21 @@ def reconcile_evidence(step,p):
     raise DeployError('该步骤暂无可靠只读恢复证据；禁止跳过或重试。')
 
 
-def deploy_reconcile():
+def deploy_reconcile(*,dns_verify=None):
     with lock():
         s=read_state()
         require(s['phase']=='pending','当前没有未确认写入。')
         step=steps(s['plan'])[s['next']]
         if s['next']>steps(s['plan']).index('firewall-persist'):
             check_deploy_firewall(s['plan'])
-        require(reconcile_evidence(step,s['plan']) is True,'尚无完整成功证据；保持 pending。')
+        token=Token() if step.startswith('dns:') else None
+        def evidence():
+            return reconcile_evidence(step,s['plan'],pending_since=s.get('pending_since'),dns_verify=dns_verify,token=token)
+        require(evidence() is True,'尚无完整成功证据；保持 pending。')
         print('[通过] 已读取并核对步骤 '+step+' 的成功证据；没有重新执行该模块。')
         if input('仅将该步骤标记完成并保存进度？[YES]：').strip()!='YES':
             return False
-        require(reconcile_evidence(step,s['plan']) is True,'确认期间证据改变；保持 pending。')
+        require(evidence() is True,'确认期间证据改变；保持 pending。')
         advance(s,step)
         print('[成功] 已保存核验进度；运行 deploy-run 继续，未重试旧写入。')
         return True
@@ -780,6 +848,8 @@ def advance(s,step):
     require(s['next']<len(seq) and seq[s['next']]==step,'进度推进异常。')
     s['history'].append(step)
     s['next']+=1
+    if s['schema']==2:
+        s['pending_since']=None
     if s['next']==len(seq):
         s['phase']='handoff' if step in ('manual-panel','worker-handoff') else 'complete'
     else:
@@ -813,10 +883,14 @@ def execute(s,dns_apply,dns_plan,backup):
         else:
             # Keep uncertain writes blocked even if process dies or a response times out.
             s['phase']='pending'
+            if s['schema']==2:
+                s['pending_since']=int(time.time())
             save(s)
             result=stage(step,s,token,dns_apply,dns_plan,backup)
             if result is False:
                 s['phase']='ready'
+                if s['schema']==2:
+                    s['pending_since']=None
                 save(s)
                 print('[暂停] 本步骤未获确认，之后可继续。')
                 return

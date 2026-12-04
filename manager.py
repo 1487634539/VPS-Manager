@@ -139,6 +139,18 @@ def dns_apply(zone,spec,token,*,approved=False):
     print('[成功] DNS 记录已创建并通过 API 回读。公网 DNS 缓存可能尚未更新。')
     return True
 
+def dns_verify(zone,name,ip,token):
+    # Exact Cloudflare readback; DNS resolution alone cannot prove DNS-only.
+    spec=dns_plan(zone,name,ip)
+    z=[x for x in list_result(request(CF+'/zones?'+urllib.parse.urlencode({'name':zone}),token),'result') if x.get('name')==zone]
+    if len(z)!=1 or not re.fullmatch(r'[0-9a-f]{32}',z[0].get('id','')):
+        raise Failure('区域不存在、不唯一或标识异常。')
+    obj=request(CF+'/zones/'+z[0]['id']+'/dns_records?'+urllib.parse.urlencode({'name':name,'per_page':100}),token)
+    if obj.get('result_info',{}).get('total_pages',1)>1:
+        raise Failure('DNS 查询结果未完整返回。')
+    return dns_decision([r for r in list_result(obj,'result') if r.get('name')==name],spec)=='same'
+
+
 def dns_decision(rows,spec):
     if not rows: return 'create'
     if len(rows)==1 and all(rows[0].get(k)==spec[k] for k in ('name','type','content','proxied','ttl')): return 'same'
@@ -212,7 +224,7 @@ def subscription_center_audit():
     if not center.audit():
         raise CenterError('订阅中心只读诊断存在未通过的检查项。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':wizard.deploy_reconcile,'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
 def run(action):
     try: ACTIONS[action]()
     except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,DeployError,InventoryError,NodeError,CatalogError,UserError,RegistryError,ManagedError,ClusterError,CenterError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):
