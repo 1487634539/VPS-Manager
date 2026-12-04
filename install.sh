@@ -18,14 +18,14 @@ else
   [[ $# == 0 ]] || { echo '未知参数'; exit 1; }
   src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fi
-[[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py && -f $src/system_init.py && -f $src/firewall.py && -f $src/certificate.py && -f $src/panel_install.py && -f $src/inbound_drafts.py && -f $src/bootstrap_client.py && -f $src/subscription.py && -f $src/firewall_persist.py && -f $src/cert_reload.py && -f $src/public_entry.py ]] || { echo '源文件缺失'; exit 1; }
+[[ -f $src/VERSION && -f $src/manager.py && -f $src/preflight.py && -f $src/system_init.py && -f $src/firewall.py && -f $src/certificate.py && -f $src/panel_install.py && -f $src/inbound_drafts.py && -f $src/bootstrap_client.py && -f $src/subscription.py && -f $src/firewall_persist.py && -f $src/cert_reload.py && -f $src/public_entry.py && -f $src/deploy_wizard.py ]] || { echo '源文件缺失'; exit 1; }
 version=$(cat "$src/VERSION"); [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-python3 -m py_compile "$src/manager.py" "$src/preflight.py" "$src/system_init.py" "$src/firewall.py" "$src/certificate.py" "$src/panel_install.py" "$src/inbound_drafts.py" "$src/bootstrap_client.py" "$src/subscription.py" "$src/firewall_persist.py" "$src/cert_reload.py" "$src/public_entry.py"
+python3 -m py_compile "$src/manager.py" "$src/preflight.py" "$src/system_init.py" "$src/firewall.py" "$src/certificate.py" "$src/panel_install.py" "$src/inbound_drafts.py" "$src/bootstrap_client.py" "$src/subscription.py" "$src/firewall_persist.py" "$src/cert_reload.py" "$src/public_entry.py" "$src/deploy_wizard.py"
 install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases
 install -d -m 0700 /etc/vps-manager /var/backups/vps-manager
 release="/opt/vps-manager/releases/$version"
 if [[ -e $release ]]; then
-  cmp -s "$src/manager.py" "$release/manager.py" && cmp -s "$src/preflight.py" "$release/preflight.py" && cmp -s "$src/system_init.py" "$release/system_init.py" && cmp -s "$src/firewall.py" "$release/firewall.py" && cmp -s "$src/certificate.py" "$release/certificate.py" && cmp -s "$src/panel_install.py" "$release/panel_install.py" && cmp -s "$src/inbound_drafts.py" "$release/inbound_drafts.py" && cmp -s "$src/bootstrap_client.py" "$release/bootstrap_client.py" && cmp -s "$src/subscription.py" "$release/subscription.py" && cmp -s "$src/firewall_persist.py" "$release/firewall_persist.py" && cmp -s "$src/cert_reload.py" "$release/cert_reload.py" && cmp -s "$src/public_entry.py" "$release/public_entry.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
+  cmp -s "$src/manager.py" "$release/manager.py" && cmp -s "$src/preflight.py" "$release/preflight.py" && cmp -s "$src/system_init.py" "$release/system_init.py" && cmp -s "$src/firewall.py" "$release/firewall.py" && cmp -s "$src/certificate.py" "$release/certificate.py" && cmp -s "$src/panel_install.py" "$release/panel_install.py" && cmp -s "$src/inbound_drafts.py" "$release/inbound_drafts.py" && cmp -s "$src/bootstrap_client.py" "$release/bootstrap_client.py" && cmp -s "$src/subscription.py" "$release/subscription.py" && cmp -s "$src/firewall_persist.py" "$release/firewall_persist.py" && cmp -s "$src/cert_reload.py" "$release/cert_reload.py" && cmp -s "$src/public_entry.py" "$release/public_entry.py" && cmp -s "$src/deploy_wizard.py" "$release/deploy_wizard.py" || { echo '同版本代码不一致，请提升版本号。'; exit 1; }
 else
   stage=$(mktemp -d /opt/vps-manager/releases/.stage.XXXXXX)
   chmod 0755 "$stage"
@@ -41,6 +41,7 @@ else
   install -m 0644 "$src/firewall_persist.py" "$stage/firewall_persist.py"
   install -m 0644 "$src/cert_reload.py" "$stage/cert_reload.py"
   install -m 0644 "$src/public_entry.py" "$stage/public_entry.py"
+  install -m 0644 "$src/deploy_wizard.py" "$stage/deploy_wizard.py"
   install -m 0644 "$src/VERSION" "$stage/VERSION"
   mv -T "$stage" "$release"
 fi

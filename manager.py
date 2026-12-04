@@ -184,6 +184,7 @@ def backup():
         os.chmod(archive,0o600)
         output=BACKUPS/f'vps-{stamp}-{os.getpid()}.tar.gz'; os.replace(archive,output)
     print('[成功] 配置备份：'+str(output)); print('[注意] 含敏感凭据，未加密；不是整机镜像，未验证恢复。请加密后异地保存。')
+    return True
 
 def deploy_run():
     return wizard.deploy_run(dns_apply=dns_apply, dns_plan=dns_plan, backup=backup)
