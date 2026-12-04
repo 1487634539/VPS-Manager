@@ -131,14 +131,15 @@ def links(row):
     return sorted(ids)
 
 
-def snapshot(api):
+def snapshot(api,*,read_remote=False,allow_empty=False):
     ident=guid(api)
-    require(not inv.rows(api.read('nodes/list')),'已有主从节点；本版不支持此类面板写入。')
+    nodes=inv.rows(api.read('nodes/list'))
+    require(read_remote or not nodes,'已有主从节点；本版不支持此类面板写入。')
     inbounds={}
     memberships={}
     for row in inv.rows(api.read('inbounds/list')):
         i=inv.integer(row.get('id'),1)
-        require(i not in inbounds and row.get('nodeId') in (None,0),'重复或远程入站。')
+        require(i not in inbounds and (read_remote or row.get('nodeId') in (None,0)),'重复或远程入站。')
         require(row.get('protocol') in SUPPORTED,'测试面板含未支持协议。')
         require(type(row.get('enable')) is bool,'入站状态异常。')
         clients=boot.obj(row.get('settings')).get('clients')
@@ -148,7 +149,7 @@ def snapshot(api):
         for name in names:
             memberships.setdefault(name,[]).append(i)
         inbounds[i]=row
-    require(0<len(inbounds)<=64,'测试面板入站数须为 1～64。')
+    require((allow_empty or len(inbounds)>0) and len(inbounds)<=64,'测试面板入站数量超限。')
     users=records(api)
     for name,row in users.items():
         ids=links(row)

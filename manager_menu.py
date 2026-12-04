@@ -6,7 +6,7 @@ GROUPS=(
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
-  ('主从连接及同步规划（不注册）','node-plan'),('已关联节点状态','node-status'),
+  ('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),

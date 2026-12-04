@@ -9,6 +9,7 @@ on:
       - 'daily_users.py'
       - 'managed_panel.py'
       - 'node_planning.py'
+      - 'node_registration.py'
 permissions:
   contents: read
 jobs:

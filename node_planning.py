@@ -1,7 +1,7 @@
 """3X-UI v3.12.0 node readiness, unsaved probes and lifecycle assessment.
 
-No node mutation endpoints are permitted. POST test/inbounds are unsaved
-upstream probes, not registrations. Existing inventory remains GET-only.
+POST test/inbounds are unsaved probes. Optional explicit registration is
+handled by the separately guarded node_registration module.
 """
 import http.client
 import ipaddress
@@ -166,7 +166,13 @@ def node_plan():
                       'probe':health,'registration':'not-executed'},
                      ensure_ascii=False,indent=2))
     print('[说明] 主面板探测不返回 GUID，入站一致也不能单独证明两条访问路径是同一实例。')
-    print('[完成] 仅规划；未注册、未启用同步、未修改用户。正式注册前必须完成隔离实机验证。')
+    mode=input('下一步 [1 仅完成规划/2 隔离测试机注册并立即同步]（默认 1）：').strip() or '1'
+    require(mode in ('1','2'),'无效模式。')
+    if mode=='2':
+        from node_registration import register
+        register(master,worker,name,chosen)
+    else:
+        print('[完成] 仅规划；未注册、未启用同步、未修改用户。')
 
 
 def health_report(nodes,inbounds):
@@ -229,4 +235,4 @@ def node_guide():
     print('TLS verify；禁止私网放行；同步模式 selected，明确选择 tag；不要启用自动全量同步。')
     print('上游 Create 使用 GORM default:true；即使提交 enable=false，也不能据源码保证禁用创建。')
     print('先验证空测试面板的注册、导入、同步和权限行为。暂停/删除须核对依赖与备份。')
-    print('本版本不提供自动注册、启用、禁用或删除；详见 docs/主从节点规划.md。')
+    print('node-plan 支持明确确认后的独立测试机注册并立即同步；不支持生产注册、任意启停或删除。详见 docs/主从节点规划.md。')

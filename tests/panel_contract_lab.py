@@ -29,6 +29,7 @@ import daily_users as users
 import existing_inventory as inv
 import inbound_drafts as drafts
 import panel_install as panel
+import node_registration as registration
 
 SHA='1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2'
 DOMAIN='panel.lab.test'
@@ -198,6 +199,9 @@ def exercise(master,worker):
     # Private address and certificate pin are permitted ONLY in this isolated fixture.
     master.request('nodes/test',body)
     check(not master.api.get('nodes/list'),'probe persisted node')
+    STAGE='registration plan with actual two panels'
+    plan=registration.prepare(master.api,worker.api,[tag])
+    check(len(plan['imported'])==1 and 'labselected' in plan['imported'],'registration plan scope mismatch')
     STAGE='actual disabled-node creation'
     view=master.request('nodes/add',body)
     check(isinstance(view,dict) and type(view.get('id')) is int,'node create response mismatch')
@@ -230,6 +234,9 @@ def exercise(master,worker):
         time.sleep(1)
     else:
         raise RuntimeError('selected client not synced before deadline')
+    STAGE='registration full configuration readback'
+    registration.verify_sync(master.api,worker.api,plan,ident,'lab-edge',attempts=10,allow_lab=True)
+    print('LIVE guarded registration plan and full readback: passed',flush=True)
     print('LIVE selected inbound and client import: passed',flush=True)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)

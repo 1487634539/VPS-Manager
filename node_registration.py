@@ -1,0 +1,228 @@
+"""Explicitly enabled node registration on independent disposable test panels.
+
+No disabled-create assumption. No remote user mutations, no auto-delete or
+automatic rollback. A real upstream contract lab exercises selected import.
+"""
+import hashlib
+import os
+import pathlib
+import time
+
+import bootstrap_client as boot
+import certificate as cert
+import daily_users as users
+import existing_inventory as inv
+import inbound_drafts as drafts
+import node_planning as nodes
+import panel_install
+
+ROOT=pathlib.Path('/var/backups/vps-manager/node-registration')
+MAX_USERS=20
+
+
+def require(value,message):
+    if not value:
+        raise nodes.NodeError(message)
+
+
+def snap(api,*,remote=False):
+    return users.snapshot(users.UserAPI(api),read_remote=remote,allow_empty=True)
+
+
+def validated_users(api,snapshot):
+    require(len(snapshot[2])<=MAX_USERS,'超过独立测试面板用户数量上限。')
+    records={}
+    for email in sorted(snapshot[2]):
+        detail=users.detail(users.UserAPI(api),email,snapshot)
+        require(bool(users.links(detail)),'存在无关联客户端；请先人工核对。')
+        users.membership(snapshot,email,detail)
+        records[email]=detail
+    return records
+
+
+def prepare(master,worker,tags):
+    a=snap(master)
+    b=snap(worker)
+    require(a[0]!=b[0],'主从面板实例相同。')
+    require(not set(a[2])&set(b[2]),'存在同名用户；不自动合并。')
+    require(bool(tags) and len(tags)==len(set(tags)) and all(nodes.valid_tag(t) for t in tags),'同步范围无效。')
+    # The same user must not be split between selected and excluded inbounds.
+    # Inbound ID is local to its owning panel; never compare IDs across panels.
+    tag_to_id={}
+    for i,row in b[1].items():
+        tag=row.get('tag')
+        require(nodes.valid_tag(tag) and tag not in tag_to_id,'从面板入站 tag 重复或无效。')
+        tag_to_id[tag]=i
+    require(set(tags)<=set(tag_to_id),'选择的 tag 已不存在。')
+    selected={tag_to_id[t]:t for t in tags}
+    a_users=validated_users(master,a)
+    b_users=validated_users(worker,b)
+    for field in users.AUTH:
+        left={d['client'].get(field) for d in a_users.values()}-{None,''}
+        right={d['client'].get(field) for d in b_users.values()}-{None,''}
+        require(not left&right,'不同面板存在相同认证或订阅标识；禁止自动关联。')
+    imported={}
+    for email,detail in b_users.items():
+        ids=set(users.links(detail))
+        if ids&set(selected):
+            require(ids<=set(selected),'同一用户同时关联选中及未选入站；暂不自动拆分。')
+            imported[email]={'ids':sorted(ids),'hash':boot.client_digest(detail['client'])}
+    require(len(a_users)+len(imported)<=MAX_USERS,'同步后的用户数量超限。')
+    return {'master':a,'worker':b,'selected':selected,'imported':imported,
+            'digest':boot.digest({'master':users.stable(a),'worker':users.stable(b),
+                                  'selected':selected,'imported':imported})}
+
+
+def matching_node(master,ident,name,tags,worker_guid,*,allow_lab=False):
+    rows=inv.rows(master.get('nodes/list'))
+    require(len(rows)==1 and rows[0].get('id')==ident,'主面板出现计划外节点。')
+    row=rows[0]
+    require(row.get('name')==name and row.get('enable') is True
+            and row.get('inboundSyncMode')=='selected'
+            and isinstance(row.get('inboundTags'),list) and set(row['inboundTags'])==set(tags)
+            and row.get('scheme')=='https' and
+            ((row.get('tlsVerifyMode')=='verify' and row.get('allowPrivateAddress') is False)
+             or (allow_lab and row.get('tlsVerifyMode')=='pin' and row.get('allowPrivateAddress') is True)),
+            '节点回读与明确授权的同步范围不同。')
+    guid=row.get('guid')
+    if not guid:
+        return False
+    require(hashlib.sha256(inv.identifier(guid).encode()).hexdigest()==worker_guid,'实际同步面板实例与从面板不符。')
+    return row.get('status')=='online'
+
+
+def projection_map(rows,selected,worker_rows,ident):
+    mapping={}
+    for i,r in rows.items():
+        require(r.get('nodeId')==ident,'出现其他节点的远程入站。')
+        tag=r.get('tag')
+        matches=[wi for wi,t in selected.items() if tag in (t,'n'+str(ident)+'-'+t)]
+        require(len(matches)==1 and matches[0] not in mapping,'出现未选或不明确的远程入站。')
+        wi=matches[0]
+        expected=worker_rows[wi]
+        require(all(r.get(k)==expected.get(k) for k in ('protocol','port','enable')),
+                '远程入站协议、端口或启用状态不同。')
+        mapping[wi]=i
+    return mapping
+
+
+def verify_sync(master,worker,plan,ident,name,*,attempts=60,allow_lab=False):
+    a,b=plan['master'],plan['worker']
+    selected=plan['selected']
+    expected_names=set(a[2])|set(plan['imported'])
+    for attempt in range(attempts):
+        online=matching_node(master,ident,name,list(selected.values()),b[0],allow_lab=allow_lab)
+        # Lightweight queries first; incomplete snapshot during sync is not yet success.
+        options=inv.rows(master.get('inbounds/options'))
+        remote={r['id']:r for r in options if r.get('nodeId') not in (None,0)}
+        mapping=projection_map(remote,selected,b[1],ident)
+        reported={r['email'] for r in inv.rows(master.get('clients/list'))}
+        require(reported<=expected_names,'主面板导入了未经选定范围的用户。')
+        if online and set(mapping)==set(selected) and reported==expected_names:
+            actual=snap(master,remote=True)
+            require(actual[0]==a[0],'主面板实例变化。')
+            local={i:r for i,r in actual[1].items() if r.get('nodeId') in (None,0)}
+            original={email:r for email,r in actual[2].items() if email in a[2]}
+            require(users.stable((a[0],local,original))==users.stable(a),'已有主面板用户或本地入站发生变化。')
+            actual_remote={i:r for i,r in actual[1].items() if r.get('nodeId') not in (None,0)}
+            actual_map=projection_map(actual_remote,selected,b[1],ident)
+            require(actual_map==mapping,'同步期间入站映射变化。')
+            require(set(actual[2])==expected_names,'同步期间用户集合变化。')
+            for email,expect in plan['imported'].items():
+                d=users.detail(users.UserAPI(master),email,actual)
+                require(users.links(d)==sorted(mapping[i] for i in expect['ids']),'导入用户的实际入站授权不同。')
+                require(boot.client_digest(d['client'])==expect['hash'],'导入用户的认证或策略不同。')
+                users.membership(actual,email,d)
+            require(users.stable(snap(worker))==users.stable(b),'从面板现有配置发生变化。')
+            return
+        if attempt+1<attempts:
+            time.sleep(1)
+    raise nodes.NodeError('同步在检查期限内未达到完整预期；禁止自动重试注册。')
+
+
+def guard():
+    cert.root_required()
+    from managed_panel import STATE as managed_state
+    from subscription import STATE as substate
+    from cert_reload import STATE as reloadstate
+    require(not any(os.path.lexists(p) for p in (boot.STATE,managed_state,substate,reloadstate,panel_install.RESULT)),
+            '本机有单机受管自动化状态，暂不允许在此执行主从注册。')
+
+
+def send(master,worker,name,tags):
+    # Never rely on a false boolean in upstream Create. A registration is
+    # deliberately enabled and may sync immediately.
+    body=nodes.connection(worker,name,tags)
+    require(bool(body['inboundTags']),'拒绝空同步范围。')
+    body['enable']=True
+    return users.decode(users.response(master,'POST','nodes/add',body))
+
+
+def pause_if_known(master,ident,name,tags,worker_guid):
+    # Best effort only. No search by name and no retry after unknown add.
+    if ident is None:
+        return
+    rows=inv.rows(master.get('nodes/list'))
+    match=[r for r in rows if r.get('id')==ident and r.get('name')==name
+           and r.get('inboundSyncMode')=='selected' and isinstance(r.get('inboundTags'),list)
+           and set(r['inboundTags'])==set(tags)]
+    if len(match)!=1:
+        return
+    row=match[0]
+    if row.get('guid') and hashlib.sha256(inv.identifier(row['guid']).encode()).hexdigest()!=worker_guid:
+        return
+    users.decode(users.response(master,'POST','nodes/setEnable/'+str(ident),{'enable':False}))
+    after=[r for r in inv.rows(master.get('nodes/list')) if r.get('id')==ident]
+    require(len(after)==1 and after[0].get('enable') is False,'暂停同步未确认。')
+    print('[保护] 已确认暂停新节点同步；已导入配置仍存在，需人工检查。')
+
+
+def execute(master,worker,name,tags,plan):
+    guard()
+    with drafts.lock():
+        cert.private_dir(ROOT)
+        folder=ROOT/plan['master'][0]
+        cert.private_dir(folder)
+        journal=folder/'last-registration.json'
+        users.assert_available(journal)
+        require(prepare(master,worker,tags)['digest']==plan['digest'],'确认后面板配置发生变化。')
+        # Back up each authenticated panel through its own API, never the
+        # administrator's unrelated local SQLite file.
+        ma=users.backup_file(users.UserAPI(master).backup(),folder)
+        wb=users.backup_file(users.UserAPI(worker).backup(),folder)
+        require(prepare(master,worker,tags)['digest']==plan['digest'],'备份期间面板配置变化。')
+        state={'phase':'pending','master':plan['master'][0],'worker':plan['worker'][0],
+               'name':name,'tags':list(tags),'plan_hash':plan['digest'],
+               'master_backup':str(ma),'worker_backup':str(wb),'node_id':None}
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        ident=None
+        try:
+            view=send(master,worker,name,tags)
+            require(isinstance(view,dict),'节点创建结果未知。')
+            ident=inv.integer(view.get('id'),1)
+            state['node_id']=ident
+            boot.save_to(journal,state)
+            verify_sync(master,worker,plan,ident,name)
+            state['phase']='verified'
+            boot.save_to(journal,state)
+        except BaseException:
+            print('[中止] 注册可能部分生效；禁止自动重试、删除或恢复数据库。')
+            try:
+                pause_if_known(master,ident,name,tags,plan['worker'][0])
+            except Exception:
+                print('[警告] 无法确认同步暂停；请通过主面板检查。')
+            raise
+    print('[通过] 实际节点、指定入站及导入用户关联回读一致。真实代理认证、跨节点配额及订阅仍需验收。')
+
+
+def register(master,worker,name,tags):
+    guard()
+    plan=prepare(master,worker,tags)
+    print('【隔离测试注册】注册后立即启用同步。真实 v3.12.0 测试已证实 enable=false 也可能启用。')
+    print('选定入站：'+str(len(plan['selected']))+'；可能导入用户：'+str(len(plan['imported']))+'。')
+    print('双方数据库备份；不合并同名用户，不接管旧单机自动化状态。')
+    print('仅可重装、完全独立测试主从面板；确认从面板 HTTPS 入口已受控，不修改现有生产 VPS。')
+    if input('确认注册并立即同步？[输入 YES]：').strip()!='YES':
+        print('[取消]')
+        return
+    execute(master,worker,name,tags,plan)
