@@ -1,6 +1,7 @@
 import socket
 import threading
 import unittest
+from unittest.mock import patch
 
 import deploy_wizard as w
 import firewall as fw
@@ -39,6 +40,11 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(w.firewall_profile({},p))
         with self.assertRaises(w.DeployError):
             w.validate(plan(worker_master_ip='8.8.8.8'))
+
+    def test_uncommitted_worker_entry_not_reconciled(self):
+        with patch.object(worker,'profile',return_value=('1.1.1.1','8.8.8.8')),patch.object(worker.boot,'private_json',return_value={'schema':1,'phase':'pending','ip':'1.1.1.1','peer':'8.8.8.8','region':'JP'}):
+            with self.assertRaises(worker.public.PublicError):
+                worker.verify({'options':{'region':'JP'}})
 
     def test_unit_fixed_backend_and_privilege(self):
         unit=worker.unit_text('1.1.1.1','8.8.8.8','/opt/vps-manager/releases/0.7.0/worker_entry.py')

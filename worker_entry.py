@@ -8,6 +8,7 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 
 import bootstrap_client as boot
 import certificate as cert
@@ -119,10 +120,10 @@ def profile(p):
     return ip,peer
 
 
-def verify(p):
+def verify(p,*,allow_pending=False):
     ip,peer=profile(p)
     state=boot.private_json(STATE)
-    require(state.get('schema')==1 and state.get('phase') in ('pending','verified') and
+    require(state.get('schema')==1 and state.get('phase') in (('pending','verified') if allow_pending else ('verified',)) and
             state.get('ip')==ip and state.get('peer')==peer and
             state.get('region')==p['options']['region'],'从机交接状态与计划不符。')
     url=state.get('url')
@@ -206,7 +207,15 @@ def install(p,info):
     cert.ok(['systemctl','daemon-reload'])
     try:
         cert.ok(['systemctl','enable','--now',UNIT.name])
-        verify(p)
+        # Type=simple is active before it necessarily binds. Only retry reads.
+        for attempt in range(15):
+            try:
+                verify(p,allow_pending=True)
+                break
+            except (public.PublicError,inv.InventoryError,registry.RegistryError):
+                if attempt==14:
+                    raise
+                time.sleep(1)
         state['phase']='verified'
         boot.save_to(STATE,state)
     except BaseException:

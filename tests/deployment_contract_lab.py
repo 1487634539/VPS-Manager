@@ -146,6 +146,18 @@ def proxy_document(cfg,master,apis,token,expected):
             thread.join(3)
 
 
+def settled(master,edge):
+    # align_custom confirms exact rows; configDirty may persist until the
+    # next verified heartbeat. Match the production registration wait.
+    for attempt in range(60):
+        try:
+            return lab.cluster.capture(master.api,edge.api,lab=True)
+        except (lab.cluster.ClusterError,lab.registration.nodes.NodeError,lab.users.UserError,lab.inv.InventoryError,lab.boot.ClientError):
+            if attempt==59:
+                raise
+            time.sleep(1)
+
+
 def cluster_exercise(master,edge,origin):
     # Both real panel instances use loopback-only fixtures. No host firewall,
     # production services, public DNS, or admin credentials are modified.
@@ -159,6 +171,7 @@ def cluster_exercise(master,edge,origin):
          'panels':[cfg_entry(master,'JP',True)],'accounts':{}}
     cfg,token=online.issue(cfg,'join-user',online.capture(cfg,apis=[master.api],lab=True))
     original=proxy_document(cfg,master,[master.api],token,1)
+    print('LIVE original token and real TLS socket proxy verified before registration',flush=True)
     plan=lab.registration.prepare(master.api,edge.api,[tag],migrate_custom=True)
     lab.check(not plan['imported'] and not plan['worker'][2],'worker not empty')
     body={'name':'join-edge','remark':'','scheme':'https','address':'127.0.0.1',
@@ -168,9 +181,11 @@ def cluster_exercise(master,edge,origin):
     ident=master.request('nodes/add',body)['id']
     lab.registration.verify_sync(master.api,edge.api,plan,ident,'join-edge',allow_lab=True)
     lab.registration.align_custom(master.api,edge.api,plan,ident)
-    c=lab.cluster.capture(master.api,edge.api,lab=True)
+    print('LIVE custom sharing domain aligned; checking settled topology',flush=True)
+    c=settled(master,edge)
     new=online.validate(dict(cfg,panels=cfg['panels']+[cfg_entry(edge,'US-LA',False)]))
     lab.check(proxy_document(new,master,[master.api,edge.api],token,1)==original,'original link changed after registration')
+    print('LIVE original token retained exact authorization after registration',flush=True)
     mi=c['peers'][0]['mapping'][wi]
     print('LIVE empty worker registered; testing master-authored flags',flush=True)
     c=transition.enable_one(master.api,edge.api,c,wi,mi,lab=True)
