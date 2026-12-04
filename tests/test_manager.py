@@ -30,6 +30,12 @@ class Tests(unittest.TestCase):
     def test_api_readonly(self):
         with patch.object(m,'load',return_value={'panel_url':'https://example.com/base','xui_mode':'auto'}),patch.object(m.getpass,'getpass',return_value='test-token'),patch.object(m,'request',return_value={'obj':[{'id':1,'password':'DO_NOT_PRINT'}]}) as r,patch('builtins.print') as p:
             m.xui_check(); self.assertEqual(r.call_count,2); self.assertNotIn('DO_NOT_PRINT',str(p.call_args_list)); self.assertTrue(all(len(c.args)==2 for c in r.call_args_list))
+    def test_subscription_audit_cli_exit_status(self):
+        with patch.object(m.center,'audit',return_value=True):
+            self.assertEqual(m.run('subscription-center-audit'),0)
+        with patch.object(m.center,'audit',return_value=False),patch('sys.stderr'):
+            self.assertEqual(m.run('subscription-center-audit'),1)
+
     def test_no_redirect(self):
         self.assertIsNone(m.NoRedirect().redirect_request(None,None,None,None,None,None))
 if __name__=='__main__': unittest.main()
