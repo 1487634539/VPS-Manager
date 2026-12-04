@@ -89,16 +89,27 @@ def exercise(master,first,second,origin):
                                            lab=True,clients=[master.api,replacement,second.api])
             lab.check(deploy.proxy_document(cfg2,master,[master.api,replacement,second.api],token,1)==original,'management endpoint changed owner subscription')
             peer=next(p for p in before['peers'] if p['node']==n1)
-            before=fleet.endpoint_mutation(master.api,[replacement,second.api],before,peer,
-                    dict(body1,name='life-renamed',apiToken=tokens[0]),dict(cfg2,panels=[cfg2['panels'][0],
-                    dict(cfg2['panels'][1],url=cfg['panels'][1]['url']),cfg2['panels'][2]]),
-                    lab=True,clients=[master.api,first.api,second.api])
-            cfg2=dict(cfg2,panels=[cfg2['panels'][0],dict(cfg2['panels'][1],url=cfg['panels'][1]['url']),cfg2['panels'][2]])
+            prepared={'before_master':lab.users.stable(before['master']),
+                      'before_peers':fleet.snapshot_map(before),
+                      'target':peer['worker'][0],'node_metadata':fleet.node_metadata(master.api)}
         finally:
             proxy.shutdown()
             thread.join(3)
-    replacement=lab.inv.ReadAPI(cfg2['panels'][1]['url'],tokens[0],True)
-    replacement.context=first.api.context
+    try:
+        replacement.get('server/status')
+        raise RuntimeError('old management address unexpectedly reachable')
+    except lab.inv.InventoryError:
+        pass
+    original_api=lab.inv.ReadAPI(cfg['panels'][1]['url'],tokens[0],True)
+    original_api.context=first.api.context
+    before=fleet.prepared_snapshot(master.api,[second.api],original_api,prepared)
+    peer=next(p for p in before['peers'] if p['node']==n1)
+    cfg2=dict(cfg2,panels=[cfg2['panels'][0],dict(cfg2['panels'][1],url=cfg['panels'][1]['url']),cfg2['panels'][2]])
+    before=fleet.endpoint_mutation(master.api,[original_api,second.api],before,peer,
+            dict(body1,name='life-renamed',apiToken=tokens[0]),cfg2,
+            lab=True,clients=[master.api,original_api,second.api])
+    replacement=original_api
+    print('LIVE MANAGED prepared endpoint relocation with old address unreachable passed',flush=True)
     apis=[replacement,second.api]
     clients=[master.api,*apis]
     lab.check(deploy.proxy_document(cfg2,master,clients,token,1)==original,'old subscription changed after token rotation')
