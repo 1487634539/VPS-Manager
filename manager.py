@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.4.0 — development preview."""
+"""VPS-Manager v0.4.1 — development preview."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
@@ -26,7 +26,7 @@ from cluster_users import cluster_users, ClusterError
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.4.0'
+VERSION = '0.4.1'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
