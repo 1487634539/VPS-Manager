@@ -6,8 +6,8 @@ import node_registration as r
 class RegistrationTests(unittest.TestCase):
     def fixture(self):
         a=('a'*64,{}, {})
-        b=('b'*64,{1:{'tag':'one','protocol':'trojan','port':8443,'enable':True},
-                    2:{'tag':'two','protocol':'trojan','port':8444,'enable':True}}, {})
+        b=('b'*64,{1:{'tag':'one','protocol':'trojan','port':8443,'enable':True,'shareAddrStrategy':'node','shareAddr':''},
+                    2:{'tag':'two','protocol':'trojan','port':8444,'enable':True,'shareAddrStrategy':'node','shareAddr':''}}, {})
         return a,b
 
     def test_partial_user_blocked(self):
@@ -30,6 +30,33 @@ class RegistrationTests(unittest.TestCase):
         with patch.object(r,'snap',side_effect=[a,b]),patch.object(r,'validated_users',side_effect=[{},{}]),patch.object(r.users,'stable',return_value='hash'):
             p=r.prepare(Mock(),Mock(),['one'])
             self.assertEqual(p['selected'],{1:'one'})
+
+    def test_registration_rejects_custom_before_write(self):
+        a,b=self.fixture()
+        b[1][1].update(shareAddrStrategy='custom',shareAddr='node.example.com')
+        with patch.object(r,'snap',side_effect=[a,b]),patch.object(r.users,'response') as response:
+            with self.assertRaises(r.nodes.NodeError):
+                r.prepare(Mock(),Mock(),['one'])
+            response.assert_not_called()
+
+    def test_custom_migration_requires_explicit_opt_in(self):
+        a,b=self.fixture()
+        b[1][1].update(shareAddrStrategy='custom',shareAddr='node.example.com')
+        with patch.object(r,'snap',side_effect=[a,b]),patch.object(r,'validated_users',side_effect=[{},{}]),patch.object(r.users,'stable',return_value='hash'):
+            plan=r.prepare(Mock(),Mock(),['one'],migrate_custom=True)
+        self.assertTrue(plan['migrate_custom'])
+        self.assertEqual(plan['selected'],{1:'one'})
+
+    def test_share_strategy_exact_match(self):
+        default={'shareAddrStrategy':'node','shareAddr':''}
+        custom={'shareAddrStrategy':'custom','shareAddr':'node.example.com'}
+        r.verify_share_addresses(default,default)
+        r.verify_share_addresses(custom,custom)
+        for other in (default,dict(custom,shareAddr='different.example.com')):
+            with self.assertRaises(r.nodes.NodeError):
+                r.verify_share_addresses(custom,other)
+        with self.assertRaises(r.nodes.NodeError):
+            r.verify_share_addresses({},default)
 
     def test_unselected_projection_rejected(self):
         _,b=self.fixture()

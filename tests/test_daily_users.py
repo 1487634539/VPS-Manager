@@ -114,6 +114,14 @@ class UserTests(unittest.TestCase):
             api.write.assert_not_called()
             api.backup.assert_not_called()
 
+    def test_stable_ignores_only_embedded_update_timestamp(self):
+        def snap(client):
+            return ('a',{1:{'id':1,'enable':True,'settings':{'clients':[client]}}},{})
+        original={'email':'x','password':'secret','enable':True,'created_at':1,'updated_at':2}
+        self.assertEqual(u.stable(snap(original)),u.stable(snap(dict(original,updated_at=3))))
+        for change in ({'password':'other'},{'enable':False},{'created_at':4},{'totalGB':123}):
+            self.assertNotEqual(u.stable(snap(original)),u.stable(snap(dict(original,**change))))
+
     def test_verify_other_change(self):
         api=Mock()
         before=('a'*64,{}, {})

@@ -6,7 +6,7 @@ GROUPS=(
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
-  ('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),
+  ('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),

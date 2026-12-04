@@ -2,7 +2,7 @@ name: Isolated 3X-UI API contract
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/multiuser-integration, dev/cluster-profile]
+    branches: [main, dev/multiuser-integration, dev/cluster-profile, dev/core-lifecycle]
     paths:
       - 'tests/panel_contract_lab.py'
       - '.github/workflows/panel-contract.yml'
@@ -17,7 +17,7 @@ permissions:
 jobs:
   live-panel-contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/panel_contract_lab.py

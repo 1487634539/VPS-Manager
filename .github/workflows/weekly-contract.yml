@@ -1,0 +1,12 @@
+name: Isolated native weekly reset (manual Sunday)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  weekly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/periodic_contract_lab.py weekly

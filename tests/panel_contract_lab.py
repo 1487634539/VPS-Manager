@@ -154,7 +154,7 @@ class LabPanel:
             self.log.close()
 
     def request(self,path,body=None,*,denied=False):
-        check(re.fullmatch(r'(?:inbounds/(?:add|setEnable/[0-9]+)|nodes/(?:add|setEnable/[0-9]+|del/[0-9]+|test))',path),
+        check(re.fullmatch(r'(?:inbounds/(?:add|setEnable/[0-9]+|update/[0-9]+)|nodes/(?:add|setEnable/[0-9]+|del/[0-9]+|test|update/[0-9]+))',path),
               'lab endpoint not allowed')
         raw=users.response(self.api,'POST',path,body)
         result=json.loads(raw)
@@ -167,7 +167,8 @@ class LabPanel:
 
 def inbound(p,label):
     body=drafts.payloads('Lab',DOMAIN,'target.lab.test',p.folder,('a'*43,'b'*43),'a'*16)[-1]
-    body.update(port=port(),listen='127.0.0.1',remark=label)
+    body.update(port=port(),listen='127.0.0.1',remark=label,
+                shareAddrStrategy='node',shareAddr='')
     result=p.request('inbounds/add',body)
     check(isinstance(result,dict) and type(result.get('id')) is int,'inbound create response mismatch')
     i=result['id']
@@ -199,7 +200,9 @@ assert len(PAYLOAD)==256*1024
 
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.server.seen.add(self.path)
+        with self.server.seen_lock:
+            self.server.seen.add(self.path)
+            self.server.requests[self.path]=self.server.requests.get(self.path,0)+1
         payload=b'probe' if self.path.startswith('/probe/') else PAYLOAD
         self.send_response(200)
         self.send_header('Content-Length',str(len(payload)))
@@ -217,6 +220,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
 def origin():
     with http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin) as server:
         server.seen=set()
+        server.seen_lock=threading.Lock()
+        server.requests={}
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
@@ -264,14 +269,14 @@ def usage(p,email):
     return inv.integer(d.get('usedTraffic'))
 
 
-def await_usage(p,email,minimum,timeout=45):
+def await_usage(p,email,minimum,timeout=90):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         value=usage(p,email)
         if value>=minimum:
             return value
         time.sleep(1)
-    raise RuntimeError('traffic accounting deadline exceeded')
+    raise RuntimeError('traffic accounting deadline exceeded: observed='+str(value)+' required='+str(minimum))
 
 
 def data_plane(master,worker,local,one,selected,after,server):
@@ -334,6 +339,164 @@ def data_plane(master,worker,local,one,selected,after,server):
     trojan(master,local,global_password,server,allowed=True)
     trojan(worker,one,global_password,server,allowed=True)
     print('LIVE measured aggregate traffic and eventual quota denial on both nodes: passed',flush=True)
+
+
+def await_denied(p,inbound_id,password,server,timeout=45):
+    deadline=time.monotonic()+timeout
+    while True:
+        try:
+            trojan(p,inbound_id,password,server,allowed=False)
+            return
+        except RuntimeError:
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(2)
+
+
+def synchronized(master,worker,timeout=60):
+    deadline=time.monotonic()+timeout
+    while True:
+        try:
+            return cluster.capture(master.api,worker.api,lab=True)
+        except (cluster.ClusterError,registration.nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(1)
+
+
+def lifecycle(master,worker,local,one,selected,server):
+    global STAGE
+    STAGE='real expiry and renewal'
+    before=synchronized(master,worker)
+    body=boot.payload('labexpiry',selected,['trojan'],0,0,'never',1)
+    body['client']['expiryTime']=int(time.time()*1000)+35000
+    email=body['client']['email']
+    def run(before,op,expected,target):
+        return cluster.mutations(master.user,before,email,op,expected,target,
+            lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    after=run(before,'add',body['client'],selected)
+    pw=body['client']['password']
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    # An expiration test must not count a pre-expiry denial as success.
+    time.sleep(max(0,body['client']['expiryTime']/1000-time.time())+1)
+    await_denied(master,local,pw,server)
+    await_denied(worker,one,pw,server)
+    control=after['au']['labglobal']['client']['password']
+    trojan(master,local,control,server,allowed=True)
+    trojan(worker,one,control,server,allowed=True)
+    STAGE='real renewal restores access'
+    after=synchronized(master,worker)
+    after=run(after,'edit',{'expiryTime':int(time.time()*1000)+3600000,'enable':True},selected)
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    print('LIVE expiry denies both nodes and renewal restores access: passed',flush=True)
+
+    STAGE='real pause and resume node sync'
+    ident=after['node']
+    paused=cluster.sync_mutation(master.api,worker.api,after,pause=True,lab=True)
+    check(cluster.baseline(paused)==cluster.baseline(after),'pause altered config')
+    # Node management suspension is not proxy service suspension.
+    trojan(worker,one,control,server,allowed=True)
+    try:
+        cluster.capture(master.api,worker.api,lab=True)
+    except cluster.ClusterError:
+        pass
+    else:
+        raise RuntimeError('cluster write guard accepted disabled node')
+    resumed=cluster.sync_mutation(master.api,worker.api,paused,pause=False,lab=True)
+    check(cluster.baseline(resumed)==cluster.baseline(after),'resume altered config')
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    print('LIVE management pause preserves worker data plane and resume preserves configuration: passed',flush=True)
+
+
+def reset_restore_lifecycle(master,worker,local,one,selected,server):
+    global STAGE
+    STAGE='explicit depleted quota reset and restore'
+    before=synchronized(master,worker)
+    email='labmeter'
+    expected={'enable':True}
+    cluster.precheck(before,email,'reset-restore',expected,selected)
+    after=cluster.mutations(master.user,before,email,'reset-restore',expected,selected,
+        lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    pw=after['au'][email]['client']['password']
+    check(usage(master,email)==0 and usage(worker,email)==0,'restored quota counters nonzero')
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    print('LIVE explicit depleted quota reset restores access and fresh counters: passed',flush=True)
+
+
+def reset_delete_lifecycle(master,worker,local,one,selected,server):
+    global STAGE
+    STAGE='real shared reset preserves manual disable'
+    before=synchronized(master,worker)
+    email='labreset'
+    body=boot.payload(email,selected,['trojan'],1,0,'never',1)
+    def run(before,op,expected,target):
+        cluster.precheck(before,email,op,expected,target)
+        return cluster.mutations(master.user,before,email,op,expected,target,
+            lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    after=run(before,'add',body['client'],selected)
+    pw=body['client']['password']
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    after=run(synchronized(master,worker),'disable',{'enable':False},selected)
+    await_denied(master,local,pw,server)
+    await_denied(worker,one,pw,server)
+    after=run(after,'reset',{},selected)
+    # Give upstream heartbeat another chance to reintroduce stale counts.
+    time.sleep(12)
+    after=synchronized(master,worker)
+    check(usage(master,email)==0 and usage(worker,email)==0,'reset count reappeared')
+    trojan(master,local,pw,server,allowed=False)
+    trojan(worker,one,pw,server,allowed=False)
+    after=run(after,'enable',{'enable':True},selected)
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,email,2*len(PAYLOAD))
+    print('LIVE shared reset preserves disabled state and fresh accounting: passed',flush=True)
+    STAGE='real full client deletion'
+    after=run(synchronized(master,worker),'disable',{'enable':False},selected)
+    await_denied(master,local,pw,server)
+    await_denied(worker,one,pw,server)
+    after=run(after,'delete',{},[])
+    check(email not in after['au'] and email not in after['bu'],'deleted user remains')
+    trojan(master,local,pw,server,allowed=False)
+    trojan(worker,one,pw,server,allowed=False)
+    control=after['au']['labglobal']['client']['password']
+    trojan(master,local,control,server,allowed=True)
+    trojan(worker,one,control,server,allowed=True)
+    print('LIVE complete cross-node client deletion and denial: passed',flush=True)
+
+
+def outage_lifecycle(master,worker,local,one,server):
+    global STAGE
+    STAGE='actual worker management outage and recovery'
+    before=synchronized(master,worker)
+    # Stop only the disposable panel process, not its Xray child.
+    # This simulates an unresponsive management API, not packet loss.
+    pw=before['au']['labglobal']['client']['password']
+    prior=usage(master,'labglobal')
+    os.kill(worker.process.pid,signal.SIGSTOP)
+    try:
+        try:
+            cluster.capture(master.api,worker.api,lab=True)
+        except (inv.InventoryError,users.UserError,cluster.ClusterError,registration.nodes.NodeError):
+            pass
+        else:
+            raise RuntimeError('unresponsive worker accepted by cluster guard')
+        # Local data plane must remain available.
+        trojan(master,local,pw,server,allowed=True)
+    finally:
+        os.kill(worker.process.pid,signal.SIGCONT)
+    after=synchronized(master,worker,timeout=90)
+    check(cluster.baseline(after)==cluster.baseline(before),'outage recovery altered configuration')
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,'labglobal',prior+2*len(PAYLOAD))
+    print('LIVE unresponsive management API blocked writes, recovered unchanged: passed',flush=True)
 
 
 def exercise(master,worker,server):
@@ -438,6 +601,10 @@ def exercise(master,worker,server):
     check(users.links(after['bu']['labglobal'])==[one],'worker authorization not restored')
     print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
     data_plane(master,worker,local,one,selected,after,server)
+    reset_restore_lifecycle(master,worker,local,one,selected,server)
+    lifecycle(master,worker,local,one,selected,server)
+    reset_delete_lifecycle(master,worker,local,one,selected,server)
+    outage_lifecycle(master,worker,local,one,server)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)
     master.request('nodes/setEnable/'+str(ident),{'enable':False})

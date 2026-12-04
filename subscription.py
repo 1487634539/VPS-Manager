@@ -251,7 +251,8 @@ def expected_proxies(rows,record,ids):
             reality=boot.obj(row['streamSettings'])['realitySettings']
             want['flow']=boot.FLOW
             want['reality-opts']={'public-key':reality['settings']['publicKey'],
-                                  'short-id':reality['shortIds'][0]}
+                                  'short-id':reality['shortIds'][0],
+                                  'support-x25519mlkem768':True}
         result[key]=want
     return result
 

@@ -1,0 +1,32 @@
+name: Isolated native periodic traffic reset
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/core-lifecycle]
+    paths:
+      - 'cluster_users.py'
+      - 'node_registration.py'
+      - 'node_planning.py'
+      - 'existing_inventory.py'
+      - 'bootstrap_client.py'
+      - 'daily_users.py'
+      - 'inbound_drafts.py'
+      - 'subscription.py'
+      - 'unified_profile.py'
+      - 'tests/panel_contract_lab.py'
+      - 'panel_install.py'
+      - 'tests/periodic_contract_lab.py'
+      - '.github/workflows/periodic-contract.yml'
+permissions:
+  contents: read
+jobs:
+  periodic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cycle: [daily, monthly]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/periodic_contract_lab.py ${{ matrix.cycle }}

@@ -16,6 +16,15 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(c['trafficReset'],'monthly')
         self.assertEqual(c['trafficResetDay'],1)
 
+    def test_all_supported_cycles(self):
+        for cycle in ('never','daily','weekly','monthly'):
+            day=28 if cycle=='monthly' else 1
+            client=b.payload('tester',[1],['trojan'],1,0,cycle,day)['client']
+            self.assertEqual(client['trafficReset'],cycle)
+            self.assertEqual(client['trafficResetDay'],day)
+        with self.assertRaises(b.ClientError):
+            b.payload('tester',[1],['trojan'],1,0,'weekly',2)
+
     def test_unlimited(self):
         c=b.payload('tester',[2],['hysteria'],0,0,'never',1)['client']
         self.assertEqual(c['totalGB'],0)
