@@ -372,9 +372,40 @@ class Engine:
         self.cfg=validate(cfg)
         self.capture_fn=capture_fn or (lambda:capture(self.cfg))
         self.slots=threading.BoundedSemaphore(2)
+        self.flight_lock=threading.Lock()
+        self.flight=None
+
+    def fresh_snapshot(self):
+        # Parallel provider downloads share only an IN-FLIGHT verified read.
+        # No completed snapshot is cached; failure cannot return old data.
+        with self.flight_lock:
+            flight=self.flight
+            leader=flight is None
+            if leader:
+                flight={'event':threading.Event(),'begin':time.monotonic(),'snapshot':None}
+                self.flight=flight
+        if leader:
+            acquired=self.slots.acquire(blocking=False)
+            try:
+                if acquired:
+                    first=self.capture_fn()
+                    after=self.capture_fn()
+                    if signature(first)==signature(after) and time.monotonic()-flight['begin']<=90:
+                        flight['snapshot']=after
+            finally:
+                if acquired:
+                    self.slots.release()
+                with self.flight_lock:
+                    self.flight=None
+                    flight['event'].set()
+        elif not flight['event'].wait(timeout=35):
+            raise CenterError('并发核验超时。')
+        if flight['snapshot'] is None:
+            raise CenterError('实时授权核验未确认。')
+        return flight['snapshot']
 
     def response(self,path,host):
-        if host!=self.cfg['domain']+':'+str(self.cfg['port']):
+        if not isinstance(host,str) or host.lower()!=self.cfg['domain']+':'+str(self.cfg['port']):
             return 404,None,{}
         match=PATH.fullmatch(path)
         if not match:
@@ -384,19 +415,10 @@ class Engine:
             email=authenticate(self.cfg,token)
         except Denied:
             return 404,None,{}
-        if not self.slots.acquire(blocking=False):
-            return 503,None,{'Retry-After':'10'}
         try:
-            begin=time.monotonic()
-            c=self.capture_fn()
+            c=self.fresh_snapshot()
             nodes,stats=authorized_nodes(self.cfg,c,email,self.cfg['accounts'][email])
             doc=render(self.cfg,token,nodes,route)
-            # A second live read prevents serving a mixed capture if permissions,
-            # account bindings, node mapping or transport changed during generation.
-            after=self.capture_fn()
-            if signature(after)!=signature(c) or time.monotonic()-begin>90:
-                return 503,None,{'Retry-After':'10'}
-            _,stats=user_state(after,email,self.cfg['accounts'][email])
             data=json.dumps(doc,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
             require(len(data)<=MAX_BODY,'订阅响应超限。')
             return 200,data,{'Content-Type':'application/json; charset=utf-8' if route=='sing-box' else 'application/yaml; charset=utf-8',
@@ -409,8 +431,6 @@ class Engine:
         except Exception:
             # Never emit an exception value, raw upstream response, URL or traceback.
             return 503,None,{'Retry-After':'10'}
-        finally:
-            self.slots.release()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version='HTTP/1.0'

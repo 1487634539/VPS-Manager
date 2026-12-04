@@ -210,7 +210,7 @@ def tls_probe(cfg,*,attempts=15):
     raise center.CenterError('订阅中心 HTTPS 或未授权拒绝回读失败。')
 
 def stop_service():
-    call('stop',NAME+'.service')
+    call('disable','--now',NAME+'.service')
     require(not is_active(),'未能确认订阅服务停止。')
 
 def activate(cfg,state):
@@ -287,7 +287,7 @@ def setup():
         if panels is None:
             return
         cfg=center.validate({'schema':1,'domain':domain,'port':port,'bind':bind,'panels':panels,'accounts':{}})
-        print('将保存面板 API Token 于 root-only 配置（0600），供服务实时核验；上游 Token 可能具有管理权限。')
+        print('将保存面板 API Token 于 root-only 配置（0600），供服务实时核验；上游 v3.12.0 monitor 权限不足，需要专用 admin Token。')
         print('仅独立测试面板。服务仅执行固定读取，不开放任何面板写接口；不保存用户明文订阅Token。')
         print('不修改 DNS、防火墙、现有 3X-UI 或原生订阅。若公网发布，请先自行核对端口放行与公网入口。')
         if input('确认创建独立订阅中心？[YES]：').strip()!='YES':
