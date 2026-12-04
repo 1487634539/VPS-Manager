@@ -15,6 +15,28 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(c.quota_report(data,'x')['master_reported_remaining_bytes'],30)
         self.assertFalse(c.quota_report(data,'x')['global_enforcement_verified'])
 
+    def test_batch_authorization_exact_enabled_scope(self):
+        cdata={'master':('a',{1:{'enable':True,'protocol':'trojan'},
+                             2:{'enable':True,'protocol':'vless'},
+                             3:{'enable':False,'protocol':'trojan'},
+                             4:{'enable':True,'protocol':'trojan'}},{}),
+               'mapping':{9:2,10:3,11:4}}
+        groups=c.authorization_groups(cdata)
+        self.assertEqual(groups['全部'],[1,2,4])
+        self.assertEqual(groups['主节点'],[1])
+        self.assertEqual(groups['从节点'],[2,4])
+        self.assertEqual(groups['从节点 / trojan'],[4])
+        self.assertNotIn(3,[i for ids in groups.values() for i in ids])
+        with patch('builtins.print'):
+            self.assertEqual(c.select_authorization(cdata,ask=lambda _:'1'),[1,2,4])
+            choices=iter(['0','1,4'])
+            self.assertEqual(c.select_authorization(cdata,ask=lambda _:next(choices)),[1,4])
+            choices=iter(['0','3'])
+            with self.assertRaises(c.boot.ClientError):
+                c.select_authorization(cdata,ask=lambda _:next(choices))
+            with self.assertRaises(c.ClusterError):
+                c.select_authorization(cdata,ask=lambda _:'999')
+
     def test_permission_retain_one(self):
         data={'au':{'x':{'inboundIds':[1],'client':{'password':'secret'}}},'bu':{},
               'master':('a',{1:{'enable':True,'protocol':'trojan'},2:{'enable':True,'protocol':'trojan'}},{})}

@@ -180,7 +180,7 @@ def verify_result(master,worker,before,email,op,expected,target,*,lab=False,atte
             old=before['au'][email]['client']
             require(all(record.get(k)==old.get(k) for k in daily.AUTH+('id',)),
                     '原有认证信息变化。')
-            require(all(record.get(k)==expected.get(k,old.get(k)) for k in daily.POLICY+('enable',)),
+            require(all(record.get(k)==expected.get(k,old.get(k)) for k in daily.POLICY+('enable','limitIp','limitHwid','reset','resetDay','resetWeekday','resetMax')),
                     '用户策略回读不同。')
         # capture already checks exact worker associations and per-protocol credentials.
         return after
@@ -259,6 +259,38 @@ def execute(master,worker,before,email,op,expected,target):
     return after
 
 
+def authorization_groups(c):
+    """Deterministic batch choices for the exact captured cluster only."""
+    rows=c['master'][1]
+    remote=set(c['mapping'].values())
+    groups={}
+    for site,scope in (('全部',set(rows)),('主节点',set(rows)-remote),('从节点',remote)):
+        eligible=sorted(i for i in scope if rows[i].get('enable') is True)
+        if eligible:
+            groups[site]=eligible
+        for protocol in sorted(daily.SUPPORTED):
+            ids=[i for i in eligible if rows[i].get('protocol')==protocol]
+            if ids:
+                groups[site+' / '+protocol]=ids
+    return groups
+
+
+def select_authorization(c,*,ask=None):
+    ask=input if ask is None else ask
+    groups=authorization_groups(c)
+    choices=list(groups)
+    print('【授权范围】以下批量选项仅包含当前已启用入站，不会授权未来新增节点。')
+    for i,name in enumerate(choices,1):
+        print(str(i)+'. '+name+' | 入站 ID：'+','.join(map(str,groups[name])))
+    print('0. 自定义精确入站 ID')
+    value=ask('选择授权范围：').strip()
+    if value=='0':
+        enabled={i:r for i,r in c['master'][1].items() if r.get('enable') is True}
+        return boot.pick(ask('完整入站 ID（逗号分隔）：'),enabled)
+    require(value in {str(i) for i in range(1,len(choices)+1)},'授权范围选择无效。')
+    return groups[choices[int(value)-1]]
+
+
 def select_pair():
     master=registry.select_api('主面板')
     if master is None:
@@ -295,14 +327,14 @@ def cluster_users():
         if choice=='6':
             import json
             print(json.dumps(quota_report(before,email),ensure_ascii=False,indent=2))
-            print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步，断网及实际超额停用未验收。')
+            print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步；Trojan 隔离测试已通过实际超额停用，断网和其他协议仍需验收。')
             continue
         reg.guard()
         for i,row in sorted(before['master'][1].items()):
             print(str(i)+' | '+('从节点' if row.get('nodeId') else '主节点')+' | '+row['protocol']+' | '+str(row['port']))
         if choice=='2':
             op='add'
-            target=boot.pick(input('允许入站 ID（逗号分隔）：'),before['master'][1])
+            target=select_authorization(before)
             protocols=[daily.eligible(before['master'][1][i]) for i in target]
             quota,days,reset,day=daily.policy_input()
             expected=boot.payload(email,target,protocols,quota,days,reset,day)['client']
@@ -322,7 +354,7 @@ def cluster_users():
             else:
                 op='permissions'
                 expected={}
-                target=boot.pick(input('新的完整授权入站 ID：'),before['master'][1])
+                target=select_authorization(before)
         precheck(before,email,op,expected,target)
         print('操作：'+op+'；授权入站：'+','.join(map(str,target))+'。')
         if choice in ('2','3'):
