@@ -189,7 +189,12 @@ def finish(p,s,e,after):
     # Every prior online capability must retain its exact authorized nodes
     # unless a region regroup was explicitly chosen.
     now=visible_digest(new,after,ignore_group=e['operation']=='endpoint')
-    require(e['visible']==now,'原账号可用状态、授权或代理数据面变化。')
+    if e['operation']=='migrate-access':
+        verify_access(after,e['access'])
+        require(set(now)==set(e['visible']) and all(now[k]==v for k,v in e['visible'].items() if k not in e['access']),
+                '未迁移账号订阅发生变化。')
+    else:
+        require(e['visible']==now,'原账号可用状态、授权或代理数据面变化。')
     require(transition.local_binding(p,after)==s['binding']
             and reload.snapshots(s['binding']['domains'])==e['old_reload']['loaded'],'主机证书或本地入站变化。')
     scopes={x['worker'][0]:sorted(x['tags']) for x in after['peers']}
@@ -520,6 +525,120 @@ def drain(master,apis,before,peer,ids,*,lab=False):
         c=transition.await_projection(master,apis,transition.changed_snapshot(c['master'],mi,enable=False),
                                       transition.changed_snapshot(q['worker'],wi,enable=False),other_peers=others,lab=lab)
     return c
+
+
+def access_plan(c,source,target,pairs,mode):
+    require(mode in ('attach','switch') and source['node']!=target['node']
+            and isinstance(pairs,dict) and bool(pairs)
+            and len(set(pairs.values()))==len(pairs),'迁移必须选择不同节点及明确的一一映射。')
+    require(set(pairs)<=set(source['mapping'].values()) and set(pairs.values())<=set(target['mapping'].values()),
+            '迁移入站不属于指定源/目标。')
+    a=c['master'][1]
+    for old,new in pairs.items():
+        require(a[old]['protocol']==a[new]['protocol'] and all(
+            a[i].get('enable') is True and a[i].get('excludeFromSub') is False for i in (old,new)),
+            '源和目标必须是同协议、已启用且已发布的入站。')
+    result={}
+    for email,d in sorted(c['au'].items()):
+        before=set(daily.links(d))
+        source_ids=before&set(pairs)
+        if not source_ids:
+            continue
+        new_ids={pairs[i] for i in source_ids}
+        if mode=='switch':
+            require(new_ids<=before,'存在用户尚未接通目标；先完成并验证新增授权。')
+            after=before-source_ids
+        else:
+            after=before|new_ids
+        if before==after:
+            continue
+        ids=sorted(after)
+        cluster.precheck(c,email,'permissions',{},ids)
+        result[email]={'before':sorted(before),'after':ids,'identity':boot.client_digest(d['client']),
+                       'client_id':d['client']['id']}
+    require(bool(result),'没有需要迁移的账号或全部已处理。')
+    return result
+
+
+def verify_access(c,plan):
+    for email,x in plan.items():
+        require(email in c['au'],'迁移账号不存在。')
+        d=c['au'][email]
+        require(daily.links(d)==x['after'] and boot.client_digest(d['client'])==x['identity']
+                and d['client']['id']==x['client_id'],'迁移授权、原认证或配额/有效期变化。')
+    return True
+
+
+def migrate_mutation(master,apis,before,plan,*,lab=False,checkpoint=None):
+    c=before
+    for email,x in sorted(plan.items()):
+        d=c['au'][email]
+        require(daily.links(d)==x['before'] and boot.client_digest(d['client'])==x['identity']
+                and d['client']['id']==x['client_id'],'待迁移账号已变化。')
+        cluster.precheck(c,email,'permissions',{},x['after'])
+        if checkpoint:
+            checkpoint(email,'pending',c)
+        c=cluster.mutations(daily.UserAPI(master),c,email,'permissions',{},x['after'],
+                lambda o,e,t:cluster.verify_result(master,apis,c,email,o,e,t,lab=lab))
+        verify_access(c,{email:x})
+        if checkpoint:
+            checkpoint(email,'verified',c)
+    verify_access(c,plan)
+    return c
+
+
+def migrate_access():
+    review=ready()
+    p,s,cfg,before,master,apis,_,_=review
+    require(len(apis)>=2,'节点迁移至少需要两个已登记从机。')
+    print('选择旧源节点：')
+    source=select_peer(before)
+    print('选择新目标节点：')
+    target=select_peer(before)
+    require(source['node']!=target['node'],'源目标必须不同。')
+    a=before['master'][1]
+    available={}
+    for i in source['mapping'].values():
+        row=a[i]
+        candidates=[j for j in target['mapping'].values() if a[j]['protocol']==row['protocol']
+                    and a[j]['enable'] is True and a[j]['excludeFromSub'] is False]
+        if row['enable'] is True and row['excludeFromSub'] is False and len(candidates)==1:
+            available[i]=candidates[0]
+            print(str(i)+' → '+str(candidates[0])+' / '+row['protocol'])
+    require(bool(available),'没有唯一的同协议已发布目标。')
+    ids=boot.pick(input('选择待迁移源入站 ID：').strip(),available)
+    pairs={i:available[i] for i in ids}
+    mode={'1':'attach','2':'switch'}.get(input('阶段 [1 先增加目标授权/2 验收后撤销源授权]：').strip())
+    require(mode is not None,'迁移阶段无效。')
+    plan=access_plan(before,source,target,pairs,mode)
+    print('将调整 '+str(len(plan))+' 个账号的明确授权；保留 UUID、密码、配额、有效期及订阅 Token。')
+    if mode=='attach':
+        print('旧授权保留；完成后须在客户端验收新节点实际连接。')
+    else:
+        print('仅撤销已经有对应目标授权的源入站；请先实际验收新节点，撤销后旧节点不再授权。')
+    for email,x in sorted(plan.items()):
+        print(email+' | '+','.join(map(str,x['before']))+' → '+','.join(map(str,x['after'])))
+    if input('确认备份并执行本阶段？[YES]：').strip()!='YES':
+        return False
+    def apply(e):
+        # Operation-level pending is already durable. A per-user private
+        # progress journal is evidence only; no replay on unknown outcomes.
+        current=transition.read_state(phases=('fleet-pending',))
+        path=pathlib.Path(current['fleet_evidence']).with_suffix('.access.json')
+        state={'schema':1,'phase':'pending','confirmed':[],'pending_user':None,'evidence_hash':current['fleet_evidence_hash']}
+        boot.save_to(path,state,initial=True)
+        def checkpoint(email,phase,c):
+            state['pending_user']=email if phase=='pending' else None
+            if phase=='verified':
+                state['confirmed'].append(email)
+            state['snapshot']=online.signature(c)
+            boot.save_to(path,state)
+        after=migrate_mutation(master,apis,before,plan,checkpoint=checkpoint)
+        state['phase']='verified'
+        boot.save_to(path,state)
+        return after
+    return transact(review,'migrate-access',target['worker'][0],cfg,transition.fleet_scopes(s),apply,
+                    extra={'access':plan,'mode':mode,'source':source['worker'][0]})
 
 
 def sync_control():

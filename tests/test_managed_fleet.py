@@ -102,3 +102,27 @@ class FleetTests(unittest.TestCase):
         a=f.center.unit_text('/etc/letsencrypt/live/example.com',script=old)
         b=f.center.unit_text('/etc/letsencrypt/live/example.com',script=new)
         self.assertEqual({k:v.replace('/releases/0.7.0/','/releases/0.8.0/') for k,v in a.items()},b)
+
+    def test_migration_two_stage_preserves_source_then_switches(self):
+        _,_,c=sample()
+        c['master'][1][100].update(enable=True,excludeFromSub=False)
+        c['master'][1][101].update(enable=True,excludeFromSub=False)
+        c['au']={'u':{'client':{'email':'u','id':1,'password':'test','uuid':'test','auth':'test','flow':t.boot.FLOW},'inboundIds':[100]}}
+        with patch.object(f.cluster,'precheck'):
+            source,target=c['peers']
+            add=f.access_plan(c,source,target,{100:101},'attach')
+            self.assertEqual(add['u']['after'],[100,101])
+            with self.assertRaises(t.cluster.ClusterError):
+                f.access_plan(c,source,target,{100:101},'switch')
+            c['au']['u']['inboundIds']=[100,101]
+            switch=f.access_plan(c,source,target,{100:101},'switch')
+            self.assertEqual(switch['u']['after'],[101])
+            c['au']['u']['inboundIds']=[101]
+            self.assertTrue(f.verify_access(c,switch))
+
+    def test_migration_rejects_wrong_protocol(self):
+        _,_,c=sample()
+        c['master'][1][100].update(enable=True,excludeFromSub=False)
+        c['master'][1][101].update(enable=True,excludeFromSub=False,protocol='trojan')
+        with self.assertRaises(t.cluster.ClusterError):
+            f.access_plan(c,*c['peers'],{100:101},'attach')

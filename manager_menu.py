@@ -6,7 +6,7 @@ GROUPS=(
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
-  ('本机新主机首次接入从机（测试）','cluster-join'),('主从迁移状态','cluster-join-status'),('核验并恢复首次主从迁移','cluster-join-recover'),('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('受管集群状态审计','fleet-audit'),('迁移 v0.7 固定服务路径','fleet-upgrade'),('核验并恢复扩容或变更','fleet-recover'),('变更从机管理端点及地区','fleet-endpoint'),('精确调整同步范围','fleet-scope'),('停用并下架空闲从机入站','fleet-drain'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
+  ('本机受管集群生命周期管理','fleet-menu'),('主从连接、规划及独立测试接入','node-plan'),('已关联节点状态','node-status'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),
@@ -80,3 +80,32 @@ def show(version,run,ask=None):
                     run(items[selected-1][1])
     except (KeyboardInterrupt,EOFError):
         return 0
+
+
+FLEET_GROUP=(
+ ('受管集群状态及健康审计','fleet-audit'),
+ ('首次接入从机','cluster-join'),('添加额外从机/独立测试面板','node-add-worker'),
+ ('启用及发布空闲入站','cluster-worker-activate'),
+ ('两阶段迁移用户授权','fleet-migrate-access'),
+ ('停用及下架空闲入站','fleet-drain'),('精确调整同步范围','fleet-scope'),
+ ('管理端点、Token 及地区变更','fleet-endpoint'),('修改管理名称','node-rename'),
+ ('同步维护暂停/恢复','node-sync-control'),('不可逆空闲节点退役','node-decommission'),
+ ('主从状态及恢复','cluster-join-status'),('恢复已确认变更后的服务','fleet-recover'),
+ ('恢复首次接入服务','cluster-join-recover'),('迁移 v0.7 固定服务路径','fleet-upgrade'),
+ ('主从集中用户管理','cluster-users'),
+ ('独立测试空节点移除','node-remove-empty'),
+)
+
+
+def show_fleet(run,ask=None):
+    ask=input if ask is None else ask
+    while True:
+        print('\n=== 受管集群生命周期管理 ===')
+        for i,(label,_) in enumerate(FLEET_GROUP,1):
+            print(str(i)+'. '+label)
+        print('0. 返回')
+        choice=choose(FLEET_GROUP,ask)
+        if choice==0:
+            return
+        if choice is not None:
+            run(FLEET_GROUP[choice-1][1])

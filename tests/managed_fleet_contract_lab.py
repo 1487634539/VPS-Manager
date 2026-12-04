@@ -66,15 +66,42 @@ def exercise(master,first,second,origin):
     before=fleet.drain(master.api,apis,before,peer,[mi],lab=True)
     lab.check(fleet.idle(before['master'][1][mi]),'drain not idle')
     print('LIVE MANAGED empty inbound enable/publication and drain passed',flush=True)
+    before=transition.enable_one(master.api,apis,before,first_id,mi,lab=True)
+    # Migration is checked on two actual worker data planes with a temporary
+    # user. Earlier zero-traffic retirement remains separately tested.
+    peer=next(p for p in before['peers'] if p['node']==n1)
+    target_peer=next(p for p in before['peers'] if p['node']==n2)
+    mi2=target_peer['mapping'][spare_id]
+    before=transition.enable_one(master.api,apis,before,spare_id,mi2,lab=True)
+    ids=sorted([local,mi])
+    record=lab.boot.payload('lifecycle-migrate',ids,['trojan'],1,0,'never',1)
+    def mutate(c,op,expected,targets):
+        lab.cluster.precheck(c,'lifecycle-migrate',op,expected,targets)
+        return lab.cluster.mutations(master.user,c,'lifecycle-migrate',op,expected,targets,
+            lambda o,e,t:lab.cluster.verify_result(master.api,apis,c,'lifecycle-migrate',o,e,t,lab=True))
+    before=mutate(before,'add',record['client'],ids)
+    source=next(p for p in before['peers'] if p['node']==n1)
+    target_peer=next(p for p in before['peers'] if p['node']==n2)
+    plan=fleet.access_plan(before,source,target_peer,{mi:mi2},'attach')
+    before=fleet.migrate_mutation(master.api,apis,before,plan,lab=True)
+    pw=record['client']['password']
+    lab.trojan(first,first_id,pw,origin,allowed=True)
+    lab.trojan(second,spare_id,pw,origin,allowed=True)
+    before=online.capture(cfg2,apis=clients,lab=True)
+    source=next(p for p in before['peers'] if p['node']==n1)
+    target_peer=next(p for p in before['peers'] if p['node']==n2)
+    before=fleet.migrate_mutation(master.api,apis,before,fleet.access_plan(before,source,target_peer,{mi:mi2},'switch'),lab=True)
+    lab.trojan(first,first_id,pw,origin,allowed=False)
+    lab.trojan(second,spare_id,pw,origin,allowed=True)
+    print('LIVE MANAGED two-stage migration preserves credential and actual target access; source denied',flush=True)
+    # No destructive retirement of a previously used node in this fixture.
+    # The earlier fleet contract independently verifies zero-traffic retirement.
+    print('LIVE MANAGED lifecycle retained original owner subscription',flush=True)
+    lab.check(deploy.proxy_document(cfg2,master,clients,token,1)==original,'migration changed other user')
     paused=lab.cluster.sync_mutation(master.api,apis,before,pause=True,node_id=n1,lab=True)
     before=lab.cluster.sync_mutation(master.api,apis,paused,pause=False,node_id=n1,lab=True)
     print('LIVE MANAGED targeted sync maintenance passed',flush=True)
-    lab.cluster.decommission(master.api,apis,before,n2,lab=True)
-    cfg3=online.validate(dict(cfg2,panels=cfg2['panels'][:-1]))
-    after=online.capture(cfg3,apis=[master.api,replacement],lab=True)
-    lab.check(len(after['peers'])==1 and not second.api.get('inbounds/options'),'retirement did not remove empty spare')
-    lab.check(deploy.proxy_document(cfg3,master,[master.api,replacement],token,1)==original,'retirement changed owner')
-    print('LIVE MANAGED empty retirement and retained original subscription passed',flush=True)
+    # An unused third inbound (the unselected extra) is not touched.
 
 
 def main():
