@@ -92,3 +92,7 @@ DNS 新增和面板 API Token 通过隐藏输入读取，仅在进程内存中�
 运行 python3 -m unittest discover -s tests -v 和 bash -n install.sh。另有 GitHub-hosted 隔离测试工作流，使用固定 SHA256 的真实 3X-UI v3.12.0 双面板、临时 SQLite 与回环 TLS。固定 Mihomo v1.19.34 四协议单机、双节点认证/权限隔离及累计流量/耗尽限制 [全部通过](https://github.com/1487634539/VPS-Manager/actions/runs/47294361416)，另有 [三面板](https://github.com/1487634539/VPS-Manager/actions/runs/47294361513)、[每日/月度原生调度](https://github.com/1487634539/VPS-Manager/actions/runs/47294361423)、[管理 TCP 中断](https://github.com/1487634539/VPS-Manager/actions/runs/47295227701) 验收。隔离测试不代表生产公网、实际 VPS 和各图形客户端验收。最新批次状态见 [核心验收记录](docs/v0.5.0核心验收进度.md)。未进行真实 VPS、Cloudflare、生产公网或多端客户端验收。
 
 开源许可证由仓库所有者选择后补充；在决定前不要将本项目宣称为已经采用某一开源许可证。上游组件保留各自许可证。
+
+## v0.7.0 开发分支说明（尚未验收、不可用于生产）
+
+整版开发见 [集中部署向导](docs/集中部署向导.md)。新增主/从角色差异化准备、全自动/半自动计划、获授权原生订阅自动发布、回环在线中心、未确认步骤只读证据恢复。主分支正式版本号尚未升级；从服务器注册、独立公网中心/反代和实机完整验收仍为版本门槛。

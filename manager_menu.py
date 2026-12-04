@@ -2,7 +2,7 @@
 GROUPS=(
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
-  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),
+  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
