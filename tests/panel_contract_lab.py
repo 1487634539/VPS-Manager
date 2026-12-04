@@ -110,6 +110,11 @@ class LabPanel:
             template['inbounds'][0]['port']=port()
             template['metrics']['listen']='127.0.0.1:'+str(port())
             template['routing']['rules'][1]['port']=str(self.origin_port)
+            # Xray Freedom has its own default private-IP block independent of
+            # routing. Explicitly allow just the fixture's loopback destination.
+            template['outbounds'][1]['settings']['finalRules']=[
+                {'action':'allow','ip':['127.0.0.1'],'port':str(self.origin_port)},
+                {'action':'block'}]
             db.execute("DELETE FROM settings WHERE key='xrayTemplateConfig'")
             db.execute("INSERT INTO settings(key,value) VALUES ('xrayTemplateConfig',?)",(json.dumps(template),))
             db.commit()
@@ -244,9 +249,10 @@ def trojan(p,inbound_id,password,server,*,allowed):
                     success=response.status==200 and response.read(len(expected)+1)==expected
                 finally:
                     response.close()
-            except (OSError,http.client.HTTPException):
+            except (OSError,http.client.HTTPException) as exc:
                 if allowed:
-                    raise RuntimeError('authorized tunnel failed') from None
+                    raise RuntimeError('authorized tunnel failed: '+type(exc).__name__+
+                                       '; origin reached='+str(path in server.seen)) from None
     if allowed:
         check(success and path in server.seen,'authorized payload did not traverse tunnel')
     else:
@@ -273,8 +279,11 @@ def data_plane(master,worker,local,one,selected,after,server):
     STAGE='actual two-node Trojan access and isolation'
     global_password=after['au']['labglobal']['client']['password']
     # Both endpoints must be genuinely usable, not just API-enabled.
+    STAGE='actual authorized Trojan master tunnel'
     trojan(master,local,global_password,server,allowed=True)
+    STAGE='actual authorized Trojan worker tunnel'
     trojan(worker,one,global_password,server,allowed=True)
+    STAGE='actual local-only access isolation'
     body=boot.payload('lablocal',[local],['trojan'],0,0,'never',1)
     def add(before,body,ids):
         email=body['client']['email']
