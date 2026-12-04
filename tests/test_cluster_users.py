@@ -5,6 +5,31 @@ import unified_profile as p
 
 
 class ClusterTests(unittest.TestCase):
+    def test_multi_peer_authorization_and_reset(self):
+        data={'master':('m',{1:{'enable':True,'protocol':'trojan'},
+                             2:{'enable':True,'protocol':'trojan'},
+                             3:{'enable':True,'protocol':'vless'}},{}),
+              'au':{'x':{'client':{'enable':False,'totalGB':100,'expiryTime':0},
+                         'usedTraffic':50,'inboundIds':[1,2,3]}},
+              'bu':{},'peers':[{'node':8,'mapping':{1:2},'bu':{'x':{'usedTraffic':30,'inboundIds':[1],'client':{'enable':False}}}},
+                              {'node':9,'mapping':{1:3},'bu':{'x':{'usedTraffic':20,'inboundIds':[1],'client':{'enable':False}}}}]}
+        self.assertEqual(c.authorization_groups(data)['从节点 8'],[2])
+        self.assertEqual(c.authorization_groups(data)['从节点 9'],[3])
+        self.assertEqual(c.reset_counters(data,'x'),(50,30,20))
+        c.precheck(data,'x','reset',{},[1,2,3])
+        data['peers'][1]['bu']['x']['client']['enable']=True
+        with self.assertRaises(c.ClusterError):
+            c.precheck(data,'x','reset',{},[1,2,3])
+        self.assertEqual(c.quota_report(data,'x')['master_reported_used_bytes'],50)
+
+    def test_multi_peer_missing_rejected(self):
+        a=('m',{}, {})
+        master=Mock()
+        master.get.return_value=[{'id':1},{'id':2}]
+        with patch.object(c.reg,'snap',return_value=a),patch.object(c.reg,'validated_users',return_value={}):
+            with self.assertRaises(c.ClusterError):
+                c.capture(master,Mock())
+
     def test_policy(self):
         self.assertTrue(c.policy_match({'enable':True},{'enable':True}))
         self.assertFalse(c.policy_match({'enable':True},{'enable':False}))
@@ -181,6 +206,16 @@ class ProfileTests(unittest.TestCase):
         cdata['master'][1][1]['shareAddrStrategy']='node'
         with self.assertRaises(c.ClusterError):
             p.resolved_rows(cdata,[1])
+
+    def test_three_regions(self):
+        d,w,r=self.fixture()
+        a=('trojan','de.example.com',8443)
+        d['proxies'].append({'type':a[0],'server':a[1],'port':a[2],'name':'DE','password':'secret3'})
+        w[a]={'password':'secret3'}
+        r[a]='WORKER-9'
+        result=p.groups_doc(d,w,r,'sub.example.com',2096,'a'*32,
+                            {'MASTER':'JP','WORKER':'US','WORKER-9':'DE'},'direct')
+        self.assertIn('REGION-DE',{g['name'] for g in result['proxy-groups']})
 
     def test_direct(self):
         result=self.make('direct')

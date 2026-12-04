@@ -1,4 +1,4 @@
-"""Guarded master-only user management, one directly registered worker.
+"""Guarded master-only user management, up to seven directly registered workers.
 
 A master projection is not a second account or a second quota. Verify the
 actual worker membership, including unmanaged inbounds, after every write.
@@ -35,8 +35,12 @@ def require(ok,message):
 
 def node_view(master,worker_guid,*,lab=False,paused=False):
     rows=inv.rows(master.get('nodes/list'))
-    require(len(rows)==1,'本版仅支持一个直接从面板，无级联。')
-    n=rows[0]
+    require(1<=len(rows)<=7 and all(r.get('transitive',False) is False for r in rows),
+            '仅支持最多七个直接从面板，无级联。')
+    candidates=[r for r in rows if r.get('guid') and
+                hashlib.sha256(inv.identifier(r['guid']).encode()).hexdigest()==worker_guid]
+    require(len(candidates)==1,'从面板 GUID 缺失或重复。')
+    n=candidates[0]
     require(n.get('transitive',False) is False and n.get('enable') is (not paused),
             '从面板同步启用状态与计划不符。')
     if not paused:
@@ -80,22 +84,13 @@ def protocol_auth(row,client):
 def mapping_for(a,b,ident,tags):
     selected={i:r['tag'] for i,r in b[1].items() if r.get('tag') in tags}
     require(len(selected)==len(tags) and set(selected.values())==set(tags),'选中从入站无法唯一定位。')
-    remote={i:r for i,r in a[1].items() if r.get('nodeId') not in (None,0)}
+    remote={i:r for i,r in a[1].items() if r.get('nodeId')==ident}
     mapping=reg.projection_map(remote,selected,b[1],ident)
     require(set(mapping)==set(selected),'远程投影未完整同步。')
     return mapping
 
 
-def capture(master,worker,*,lab=False,paused=False):
-    a=reg.snap(master,remote=True)
-    b=reg.snap(worker)
-    require(a[0]!=b[0],'同一面板不能作为主从。')
-    ident,tags,address=node_view(master,b[0],lab=lab,paused=paused)
-    if not lab:
-        require(address==worker.host,'主面板登记的从节点域名与已核验的从面板连接域名不同。')
-    mapping=mapping_for(a,b,ident,tags)
-    au=reg.validated_users(master,a)
-    bu=reg.validated_users(worker,b,allow_unattached=True)
+def validate_peer(a,b,au,bu,mapping):
     for wi,mi in mapping.items():
         ar,br=a[1][mi],b[1][wi]
         reg.verify_share_addresses(ar,br)
@@ -131,20 +126,85 @@ def capture(master,worker,*,lab=False,paused=False):
     for email,d in au.items():
         remote_ids=set(daily.links(d))&set(mapping.values())
         require(not remote_ids or email in bu,'从面板缺少主面板用户。')
-    # Reject credential reuse between distinct identities, even on excluded inbounds.
+
+
+def worker_apis(worker):
+    return list(worker) if isinstance(worker,(list,tuple)) else [worker]
+
+
+def peers(c):
+    if 'peers' in c:
+        return c['peers']
+    return [{'worker':c.get('worker'),'bu':c.get('bu',{}),'mapping':c.get('mapping',{}),
+             'node':c.get('node'),'tags':c.get('tags',[]),'node_address':c.get('node_address','')}]
+
+
+def worker_records(c):
+    return [p['bu'] for p in peers(c)]
+
+
+def remote_ids(c):
+    return {i for p in peers(c) for i in p['mapping'].values()}
+
+
+def capture(master,worker,*,lab=False,paused=False):
+    apis=worker_apis(worker)
+    require(1<=len(apis)<=7,'必须核验全部直接从面板（最多七台）。')
+    a=reg.snap(master,remote=True)
+    au=reg.validated_users(master,a)
+    initial=inv.rows(master.get('nodes/list'))
+    require(len(initial)==len(apis),'必须核验全部直接从面板；拒绝遗漏。')
+    expected_ids={inv.integer(r.get('id'),1) for r in initial}
+    require(len(expected_ids)==len(initial),'节点 ID 重复。')
+    result=[]
+    identities={a[0]}
+    for api in apis:
+        b=reg.snap(api)
+        require(b[0] not in identities,'面板实例重复。')
+        identities.add(b[0])
+        # For a per-node pause only the explicitly selected ID may be disabled.
+        candidates=[r for r in initial if r.get('guid') and
+                    hashlib.sha256(inv.identifier(r['guid']).encode()).hexdigest()==b[0]]
+        require(len(candidates)==1,'从面板与主面板拓扑不一致。')
+        ident=inv.integer(candidates[0].get('id'),1)
+        is_paused=paused is True or (type(paused) is int and paused==ident)
+        require(paused is not True or len(apis)==1,'多节点暂停必须指定节点 ID。')
+        ident,tags,address=node_view(master,b[0],lab=lab,paused=is_paused)
+        if not lab:
+            require(address==api.host,'登记域名与已核验从面板域名不同。')
+        mapping=mapping_for(a,b,ident,tags)
+        bu=reg.validated_users(api,b,allow_unattached=True)
+        validate_peer(a,b,au,bu,mapping)
+        result.append({'worker':b,'bu':bu,'mapping':mapping,'node':ident,'tags':tags,'node_address':address})
+    result.sort(key=lambda p:p['node'])
+    require({p['node'] for p in result}==expected_ids,'从节点覆盖范围不完整。')
+    require({i for p in result for i in p['mapping'].values()}==
+            {i for i,r in a[1].items() if r.get('nodeId') not in (None,0)},'远程入站未全部核验。')
+    # Unmanaged identities may not appear under the same email on other peers.
+    for email in {n for p in result for n in p['bu']} - set(au):
+        require(sum(email in p['bu'] for p in result)==1,'多个未受管从面板存在同名账号。')
     for field in daily.AUTH:
         owner={}
-        for records in (au,bu):
+        for records in [au]+[p['bu'] for p in result]:
             for email,d in records.items():
                 value=d['client'].get(field)
                 if value:
                     require(value not in owner or owner[value]==email,'跨面板认证或订阅标识冲突。')
                     owner[value]=email
-    require(node_view(master,b[0],lab=lab,paused=paused)==(ident,tags,address),'读取期间节点范围或地址变化。')
-    return {'master':a,'worker':b,'au':au,'bu':bu,'mapping':mapping,'node':ident,'tags':tags,'node_address':address}
+    require({inv.integer(r.get('id'),1) for r in inv.rows(master.get('nodes/list'))}==expected_ids,'读取期间节点集合变化。')
+    for p in result:
+        is_paused=paused is True or (type(paused) is int and paused==p['node'])
+        require(node_view(master,p['worker'][0],lab=lab,paused=is_paused)==
+                (p['node'],p['tags'],p['node_address']),'读取期间节点范围或地址变化。')
+    return dict(result[0],master=a,au=au,peers=result)
 
 
 def baseline(c,exclude=None):
+    if len(peers(c))>1:
+        return boot.digest({'master':daily.stable(c['master'],exclude=exclude),
+                            'peers':[{'worker':daily.stable(p['worker'],exclude=exclude),
+                                      'mapping':p['mapping'],'node':p['node'],'tags':p['tags'],
+                                      'node_address':p['node_address']} for p in peers(c)]})
     return boot.digest({'master':daily.stable(c['master'],exclude=exclude),
                         'worker':daily.stable(c['worker'],exclude=exclude),
                         'mapping':c['mapping'],'node':c['node'],'tags':c['tags'],'node_address':c['node_address']})
@@ -161,6 +221,7 @@ def quota_report(c,email):
             'enabled':r.get('enable') is True,
             'master_inbound_ids':daily.links(d),
             'worker_inbound_ids':daily.links(c['bu'][email]) if email in c['bu'] else [],
+            'per_worker_inbound_ids':{str(p['node']):daily.links(p['bu'][email]) if email in p['bu'] else [] for p in peers(c)},
             'global_enforcement_verified':False}
 
 
@@ -212,7 +273,7 @@ def verify_result(master,worker,before,email,op,expected,target,*,lab=False,atte
                                 print('LAB changed other account fields: '+','.join(changed),flush=True)
             raise ClusterError('其他用户、固定入站或节点映射发生变化。')
         if op=='delete':
-            if email not in after['au'] and email not in after['bu']:
+            if email not in after['au'] and all(email not in r for r in worker_records(after)):
                 return after
             if i+1<attempts:
                 time.sleep(1)
@@ -233,8 +294,7 @@ def verify_result(master,worker,before,email,op,expected,target,*,lab=False,atte
         if op=='reset':
             require(record.get('enable') is False,'重置意外启用了用户。')
             totals=[inv.integer(d.get('usedTraffic'))]
-            if email in after['bu']:
-                totals.append(inv.integer(after['bu'][email].get('usedTraffic')))
+            totals.extend(inv.integer(r[email].get('usedTraffic')) for r in worker_records(after) if email in r)
             if any(totals):
                 if i+1<attempts:
                     time.sleep(1)
@@ -249,8 +309,8 @@ def precheck(c,email,op,expected,target):
     require(op in OPS and isinstance(target,list) and target==sorted(set(target)) and (bool(target) or op=='delete'),
             '操作或授权范围无效。')
     require(set(target)<=set(c['master'][1]),'存在未知入站。')
-    require(op!='add' or (email not in c['au'] and email not in c['bu']
-                          and len(c['au'])<MAX_USERS and len(c['bu'])<MAX_USERS),'账号已存在或用户数量超限。')
+    require(op!='add' or (email not in c['au'] and all(email not in r for r in worker_records(c))
+                          and len(c['au'])<MAX_USERS and all(len(r)<MAX_USERS for r in worker_records(c))),'账号已存在或用户数量超限。')
     require(op=='add' or email in c['au'],'用户不存在。')
     if op in ('reset','delete'):
         require(expected=={},'重置或删除不得附带策略变更。')
@@ -266,12 +326,14 @@ def precheck(c,email,op,expected,target):
                     '到期或相对有效期用户暂不支持重置。')
             require(quota==0 or used<quota,'配额耗尽用户可能被上游自动启用，暂不支持此操作。')
             require(target==daily.links(d),'重置不得改变授权。')
-            if email in c['bu']:
-                require(c['bu'][email]['client'].get('enable') is False,'从面板用户未禁用。')
+            for records in worker_records(c):
+                if email in records:
+                    require(records[email]['client'].get('enable') is False,'从面板用户未禁用。')
         else:
             require(not target,'删除后的授权必须为空。')
-            if email in c['bu']:
-                require(bool(daily.links(c['bu'][email])),'从面板存在脱离入站的残留账号，暂不自动删除。')
+            for records in worker_records(c):
+                if email in records:
+                    require(bool(daily.links(records[email])),'从面板存在脱离入站的残留账号，暂不自动删除。')
     if op in ('add','permissions'):
         require(all(c['master'][1][i]['enable'] is True for i in target),
                 '新增授权只允许已启用的入站。')
@@ -307,7 +369,7 @@ def mutations(api,before,email,op,expected,target,verify):
 
 def reset_counters(c,email):
     return tuple(inv.integer(records[email].get('usedTraffic')) if email in records else None
-                 for records in (c['au'],c['bu']))
+                 for records in [c['au']]+worker_records(c))
 
 
 def execute(master,worker,before,email,op,expected,target):
@@ -321,14 +383,14 @@ def execute(master,worker,before,email,op,expected,target):
         daily.assert_available(journal)
         daily.assert_available(folder/'sync-control.json')
         daily.assert_available(reg.ROOT/before['master'][0]/'last-registration.json')
-        for s in (before['master'],before['worker']):
+        for s in [before['master']]+[p['worker'] for p in peers(before)]:
             daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
         fresh=capture(master,worker)
         require(baseline(fresh)==baseline(before),'确认后配置已变化。')
         precheck(fresh,email,op,expected,target)
         api=daily.UserAPI(master)
         ma=daily.backup_file(api.backup(),folder)
-        wb=daily.backup_file(daily.UserAPI(worker).backup(),folder)
+        wb=[daily.backup_file(daily.UserAPI(w).backup(),folder) for w in worker_apis(worker)]
         fresh=capture(master,worker)
         require(baseline(fresh)==baseline(before),'备份期间配置已变化。')
         precheck(fresh,email,op,expected,target)
@@ -336,7 +398,7 @@ def execute(master,worker,before,email,op,expected,target):
             require(reset_counters(fresh,email)==reset_counters(before,email),'用户流量仍在变化，拒绝重置。')
         state={'phase':'pending','master':before['master'][0],'worker':before['worker'][0],
                'operation':op,'target_hash':hashlib.sha256(email.encode()).hexdigest(),
-               'master_backup':str(ma),'worker_backup':str(wb),
+               'master_backup':str(ma),'worker_backups':[str(x) for x in wb],
                'plan_hash':boot.digest({'fields':expected,'ids':target})}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
         try:
@@ -428,9 +490,12 @@ def node_sync_control():
 def authorization_groups(c):
     """Deterministic batch choices for the exact captured cluster only."""
     rows=c['master'][1]
-    remote=set(c['mapping'].values())
+    remote=remote_ids(c)
     groups={}
-    for site,scope in (('全部',set(rows)),('主节点',set(rows)-remote),('从节点',remote)):
+    scopes=[('全部',set(rows)),('主节点',set(rows)-remote),('从节点',remote)]
+    if len(peers(c))>1:
+        scopes.extend(('从节点 '+str(p['node']),set(p['mapping'].values())) for p in peers(c))
+    for site,scope in scopes:
         eligible=sorted(i for i in scope if rows[i].get('enable') is True)
         if eligible:
             groups[site]=eligible
@@ -467,9 +532,25 @@ def select_pair():
     return master,worker
 
 
+def select_cluster():
+    master=registry.select_api('主面板')
+    if master is None:
+        return None
+    rows=inv.rows(master.get('nodes/list'))
+    require(1<=len(rows)<=7 and all(r.get('transitive',False) is False for r in rows),
+            '仅支持一至七个直接从面板。')
+    result=[]
+    for i in range(len(rows)):
+        api=registry.select_api('从面板 '+str(i+1)+'/'+str(len(rows)))
+        if api is None:
+            return None
+        result.append(api)
+    return master,result[0] if len(result)==1 else result
+
+
 def cluster_users():
     print('【主从集中用户管理】独立测试环境；只向主面板提交写入。')
-    pair=select_pair()
+    pair=select_cluster()
     if pair is None:
         return
     master,worker=pair
@@ -493,11 +574,11 @@ def cluster_users():
         if choice=='6':
             import json
             print(json.dumps(quota_report(before,email),ensure_ascii=False,indent=2))
-            print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步；Trojan 隔离测试已通过实际超额停用，断网和其他协议仍需验收。')
+            print('仅采用主面板计数，禁止叠加从面板全局投影。共享配额依赖同步；实际部署必须另行验收。')
             continue
         reg.guard()
         for i,row in sorted(before['master'][1].items()):
-            print(str(i)+' | '+('从节点' if row.get('nodeId') else '主节点')+' | '+row['protocol']+' | '+str(row['port']))
+            print(str(i)+' | '+('从节点 '+str(row['nodeId']) if row.get('nodeId') else '主节点')+' | '+row['protocol']+' | '+str(row['port']))
         if choice=='2':
             op='add'
             target=select_authorization(before)

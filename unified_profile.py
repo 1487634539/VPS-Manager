@@ -39,9 +39,10 @@ def resolved_rows(c,ids):
         strategy=row.get('shareAddrStrategy')
         if strategy=='custom':
             address=cert.domain_name(row['shareAddr'])
-        elif strategy=='node' and row.get('nodeId')==c['node'] and i in c['mapping'].values():
-            require(row.get('shareAddr')=='','node 策略的额外分享地址需人工核对。')
-            address=cert.domain_name(c['node_address'])
+        elif strategy=='node':
+            matches=[p for p in cluster.peers(c) if row.get('nodeId')==p['node'] and i in p['mapping'].values()]
+            require(len(matches)==1 and row.get('shareAddr')=='','远程 node 策略未核验或额外地址不明确。')
+            address=cert.domain_name(matches[0]['node_address'])
         else:
             raise cluster.ClusterError('本机或 listen 策略地址不能唯一核对；请使用明确的 custom 域名。')
         result[i]=dict(row,shareAddr=address)
@@ -69,14 +70,16 @@ def authorized(c,email):
     for i in ids:
         row=rows[i]
         key=(sub.TYPES[row['protocol']],cert.domain_name(row['shareAddr']),row['port'])
-        regions[key]='WORKER' if row.get('nodeId') else 'MASTER'
+        regions[key]=('WORKER' if len(cluster.peers(c))==1 else 'WORKER-'+str(row['nodeId'])) if row.get('nodeId') else 'MASTER'
     return r['subId'],want,regions
 
 
 def groups_doc(doc,want,regions,domain,port,subid,labels,mode):
     require(mode in ('direct','provider'),'导出类型无效。')
     sub.verify_document(doc,want,{})
-    require(set(labels)=={'MASTER','WORKER'} and len(set(labels.values()))==2 and
+    require('MASTER' in labels and 2<=len(labels)<=8 and set(regions.values())<=set(labels)
+            and all(k=='MASTER' or re.fullmatch(r'WORKER(?:-[1-9][0-9]*)?',k) for k in labels)
+            and len(set(labels.values()))==len(labels) and
             all(re.fullmatch(r'[A-Z]{2}(?:-[A-Z0-9]{1,8})?',v) for v in labels.values()),'地区标识无效。')
     names={}
     for p in doc['proxies']:
@@ -139,19 +142,21 @@ def fetch_native(domain,port,subid,*,context=None,dial_host=None):
 def region_defaults(c,items):
     """Only reuse the regions for the exact verified panel identities."""
     regions={x['guid']:x['region'] for x in items}
-    return {role:regions.get(c[key][0],'') for role,key in
-            (('MASTER','master'),('WORKER','worker'))}
+    if 'peers' not in c or len(cluster.peers(c))==1:
+        return {role:regions.get(c[key][0],'') for role,key in (('MASTER','master'),('WORKER','worker'))}
+    return dict({'MASTER':regions.get(c['master'][0],'')},**{'WORKER-'+str(p['node']):regions.get(p['worker'][0],'') for p in cluster.peers(c)})
 
 
 def ask_regions(c,*,ask=None):
     ask=input if ask is None else ask
     defaults=region_defaults(c,registry.load())
     labels={}
-    for role,title in (('MASTER','主节点'),('WORKER','从节点')):
+    for role in defaults:
+        title='主节点' if role=='MASTER' else '从节点 '+role.removeprefix('WORKER').lstrip('-')
         default=defaults[role]
         labels[role]=(ask(title+'地区'+('（默认 '+default+'）' if default else '（如 JP、US-LA）')+'：').strip()
                       or default).upper()
-    require(len(set(labels.values()))==2 and
+    require(len(set(labels.values()))==len(labels) and
             all(re.fullmatch(registry.REGION,v) for v in labels.values()),
             '地区标识无效或重复，请使用不同的地区代码（如 JP-TOK、JP-OSA）。')
     return labels

@@ -55,11 +55,16 @@ def verify_share_addresses(master_row,worker_row):
             '主从入站分享地址策略不一致；上游集中写入可能覆盖从节点域名。请先在主面板核对并恢复原分享地址策略。')
 
 
-def prepare(master,worker,tags):
-    a=snap(master)
+def prepare(master,worker,tags,existing=None):
+    a=snap(master,remote=True) if existing is not None else snap(master)
     b=snap(worker)
     require(a[0]!=b[0],'主从面板实例相同。')
-    require(not set(a[2])&set(b[2]),'存在同名用户；不自动合并。')
+    previous=[] if existing is None else existing['peers']
+    if existing is not None:
+        require(users.stable(a)==users.stable(existing['master']),'主面板与已核验拓扑不一致。')
+        require(len(previous)<7 and b[0] not in {p['worker'][0] for p in previous},'从面板数量超限或已存在。')
+    require(not set(a[2])&set(b[2]) and not any(set(p['bu'])&set(b[2]) for p in previous),
+            '存在同名用户；不自动合并。')
     require(bool(tags) and len(tags)==len(set(tags)) and all(nodes.valid_tag(t) for t in tags),'同步范围无效。')
     # The same user must not be split between selected and excluded inbounds.
     # Inbound ID is local to its owning panel; never compare IDs across panels.
@@ -79,6 +84,8 @@ def prepare(master,worker,tags):
     b_users=validated_users(worker,b)
     for field in users.AUTH:
         left={d['client'].get(field) for d in a_users.values()}-{None,''}
+        for p in previous:
+            left|={d['client'].get(field) for d in p['bu'].values()}-{None,''}
         right={d['client'].get(field) for d in b_users.values()}-{None,''}
         require(not left&right,'不同面板存在相同认证或订阅标识；禁止自动关联。')
     imported={}
@@ -89,14 +96,15 @@ def prepare(master,worker,tags):
             imported[email]={'ids':sorted(ids),'hash':boot.client_digest(detail['client'])}
     require(len(a_users)+len(imported)<=MAX_USERS,'同步后的用户数量超限。')
     return {'master':a,'worker':b,'selected':selected,'imported':imported,
+            'existing_nodes':sorted(p['node'] for p in previous),
             'digest':boot.digest({'master':users.stable(a),'worker':users.stable(b),
                                   'selected':selected,'imported':imported})}
 
 
-def matching_node(master,ident,name,tags,worker_guid,*,allow_lab=False):
+def matching_node(master,ident,name,tags,worker_guid,*,allow_lab=False,existing_nodes=()):
     rows=inv.rows(master.get('nodes/list'))
-    require(len(rows)==1 and rows[0].get('id')==ident,'主面板出现计划外节点。')
-    row=rows[0]
+    require(len(rows)==1+len(existing_nodes) and {r.get('id') for r in rows}==set(existing_nodes)|{ident},'主面板出现计划外节点。')
+    row=next(r for r in rows if r.get('id')==ident)
     require(row.get('name')==name and row.get('enable') is True
             and row.get('inboundSyncMode')=='selected'
             and isinstance(row.get('inboundTags'),list) and set(row['inboundTags'])==set(tags)
@@ -131,20 +139,20 @@ def verify_sync(master,worker,plan,ident,name,*,attempts=60,allow_lab=False):
     selected=plan['selected']
     expected_names=set(a[2])|set(plan['imported'])
     for attempt in range(attempts):
-        online=matching_node(master,ident,name,list(selected.values()),b[0],allow_lab=allow_lab)
+        online=matching_node(master,ident,name,list(selected.values()),b[0],allow_lab=allow_lab,existing_nodes=plan.get('existing_nodes',()))
         # Lightweight queries first; incomplete snapshot during sync is not yet success.
         options=inv.rows(master.get('inbounds/options'))
-        remote={r['id']:r for r in options if r.get('nodeId') not in (None,0)}
+        remote={r['id']:r for r in options if r.get('nodeId')==ident}
         mapping=projection_map(remote,selected,b[1],ident)
         reported={r['email'] for r in inv.rows(master.get('clients/list'))}
         require(reported<=expected_names,'主面板导入了未经选定范围的用户。')
         if online and set(mapping)==set(selected) and reported==expected_names:
             actual=snap(master,remote=True)
             require(actual[0]==a[0],'主面板实例变化。')
-            local={i:r for i,r in actual[1].items() if r.get('nodeId') in (None,0)}
+            local={i:r for i,r in actual[1].items() if r.get('nodeId')!=ident}
             original={email:r for email,r in actual[2].items() if email in a[2]}
             require(users.stable((a[0],local,original))==users.stable(a),'已有主面板用户或本地入站发生变化。')
-            actual_remote={i:r for i,r in actual[1].items() if r.get('nodeId') not in (None,0)}
+            actual_remote={i:r for i,r in actual[1].items() if r.get('nodeId')==ident}
             actual_map=projection_map(actual_remote,selected,b[1],ident)
             require(actual_map==mapping,'同步期间入站映射变化。')
             for wi,mi in actual_map.items():
@@ -199,7 +207,7 @@ def pause_if_known(master,ident,name,tags,worker_guid):
     print('[保护] 已确认暂停新节点同步；已导入配置仍存在，需人工检查。')
 
 
-def execute(master,worker,name,tags,plan):
+def execute(master,worker,name,tags,plan,existing_apis=None):
     guard()
     with drafts.lock():
         cert.private_dir(ROOT)
@@ -207,15 +215,25 @@ def execute(master,worker,name,tags,plan):
         cert.private_dir(folder)
         journal=folder/'last-registration.json'
         users.assert_available(journal)
-        require(prepare(master,worker,tags)['digest']==plan['digest'],'确认后面板配置发生变化。')
+        import cluster_users as cluster
+        def fresh():
+            old=cluster.capture(master,existing_apis) if existing_apis else None
+            return prepare(master,worker,tags,existing=old) if old else prepare(master,worker,tags)
+        cluster_folder=cluster.ROOT/plan['master'][0]
+        for path in (cluster_folder/'last-operation.json',cluster_folder/'sync-control.json'):
+            users.assert_available(path)
+        for snap_ in [plan['master'],plan['worker']]:
+            users.assert_available(users.ROOT/snap_[0]/'last-operation.json')
+        require(fresh()['digest']==plan['digest'],'确认后面板配置发生变化。')
         # Back up each authenticated panel through its own API, never the
         # administrator's unrelated local SQLite file.
         ma=users.backup_file(users.UserAPI(master).backup(),folder)
         wb=users.backup_file(users.UserAPI(worker).backup(),folder)
-        require(prepare(master,worker,tags)['digest']==plan['digest'],'备份期间面板配置变化。')
+        old_backups=[users.backup_file(users.UserAPI(w).backup(),folder) for w in (existing_apis or [])]
+        require(fresh()['digest']==plan['digest'],'备份期间面板配置变化。')
         state={'phase':'pending','master':plan['master'][0],'worker':plan['worker'][0],
                'name':name,'tags':list(tags),'plan_hash':plan['digest'],
-               'master_backup':str(ma),'worker_backup':str(wb),'node_id':None}
+               'master_backup':str(ma),'worker_backup':str(wb),'existing_backups':[str(x) for x in old_backups],'node_id':None}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
         ident=None
         try:
@@ -225,6 +243,8 @@ def execute(master,worker,name,tags,plan):
             state['node_id']=ident
             boot.save_to(journal,state)
             verify_sync(master,worker,plan,ident,name)
+            if existing_apis:
+                cluster.capture(master,[*existing_apis,worker])
             state['phase']='verified'
             boot.save_to(journal,state)
         except BaseException:
@@ -248,3 +268,29 @@ def register(master,worker,name,tags):
         print('[取消]')
         return
     execute(master,worker,name,tags,plan)
+
+
+def register_additional():
+    import cluster_users as cluster
+    guard()
+    pair=cluster.select_cluster()
+    if pair is None:
+        return
+    master,existing=pair
+    apis=cluster.worker_apis(existing)
+    before=cluster.capture(master,apis)
+    worker=cluster.registry.select_api('新从面板')
+    if worker is None:
+        return
+    name=input('新从节点名称：').strip()
+    nodes.connection(worker,name)
+    nodes.health_probe(nodes.probe(master,'nodes/test',worker,name))
+    options=nodes.options(worker.get('inbounds/options'),direct=True)
+    tags=nodes.compare_options(options,nodes.options(nodes.probe(master,'nodes/inbounds',worker,name),direct=False))
+    for i,tag in enumerate(tags,1):
+        print(str(i)+'. '+tag+' / '+options[tag][0])
+    selected=nodes.selection(input('同步入站编号（英文逗号分隔）：'),tags)
+    plan=prepare(master,worker,selected,existing=before)
+    print('将添加独立测试从节点，保留所有现有节点及授权；备份全部面板。')
+    if input('确认注册？[YES]：').strip()=='YES':
+        execute(master,worker,name,selected,plan,existing_apis=apis)
