@@ -88,7 +88,7 @@ def capture(master,worker,*,lab=False):
     ident,tags=node_view(master,b[0],lab=lab)
     mapping=mapping_for(a,b,ident,tags)
     au=reg.validated_users(master,a)
-    bu=reg.validated_users(worker,b)
+    bu=reg.validated_users(worker,b,allow_unattached=True)
     for wi,mi in mapping.items():
         ar,br=a[1][mi],b[1][wi]
         ac,bc=embedded(ar),embedded(br)
@@ -103,6 +103,17 @@ def capture(master,worker,*,lab=False):
     for email,d in bu.items():
         worker_ids=set(daily.links(d))
         managed_ids=worker_ids&set(mapping)
+        if not worker_ids:
+            # Native detach preserves the worker's client record/traffic. It
+            # is not an authorized user if no inbound or external link exists.
+            require(email in au,'从面板存在无法归属主账号的无关联记录。')
+            parent=au[email]['client']
+            child=d['client']
+            require(parent.get('subId')==child.get('subId') and
+                    all(not child.get(k) or child.get(k)==parent.get(k) for k in daily.AUTH),
+                    '无关联记录的认证与主账号不符。')
+            require(not set(daily.links(au[email]))&set(mapping.values()),'从面板缺少实际授权。')
+            continue
         if email in au:
             require(bool(managed_ids) and worker_ids<=set(mapping),'同名用户或跨选定范围冲突。')
             actual=set(daily.links(au[email]))&set(mapping.values())

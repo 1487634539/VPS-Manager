@@ -29,12 +29,12 @@ def snap(api,*,remote=False):
     return users.snapshot(users.UserAPI(api),read_remote=remote,allow_empty=True)
 
 
-def validated_users(api,snapshot):
+def validated_users(api,snapshot,*,allow_unattached=False):
     require(len(snapshot[2])<=MAX_USERS,'超过独立测试面板用户数量上限。')
     records={}
     for email in sorted(snapshot[2]):
         detail=users.detail(users.UserAPI(api),email,snapshot)
-        require(bool(users.links(detail)),'存在无关联客户端；请先人工核对。')
+        require(allow_unattached or bool(users.links(detail)),'存在无关联客户端；请先人工核对。')
         users.membership(snapshot,email,detail)
         records[email]=detail
     return records

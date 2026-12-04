@@ -269,7 +269,8 @@ def exercise(master,worker):
     after=run(after,'enable',{'enable':True},selected)
     STAGE='real worker permission revocation and restoration'
     after=run(after,'permissions',{},[local])
-    check('labglobal' not in after['bu'],'worker user not removed')
+    check('labglobal' not in after['bu'] or not users.links(after['bu']['labglobal']),'worker inbound authorization not revoked')
+    print('LIVE worker detach leaves account record='+str('labglobal' in after['bu']).lower()+'; zero inbound memberships',flush=True)
     after=run(after,'permissions',{},selected)
     check(users.links(after['bu']['labglobal'])==[one],'worker authorization not restored')
     print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
@@ -314,6 +315,6 @@ if __name__=='__main__':
     except Exception as exc:
         # No raw API bodies, subprocess logs, paths or credentials in CI logs.
         print('LIVE CONTRACT FAILED at '+STAGE+' ('+type(exc).__name__+')',file=sys.stderr)
-        if isinstance(exc,RuntimeError):
+        if isinstance(exc,(RuntimeError,cluster.ClusterError,registration.nodes.NodeError,users.UserError)):
             print(str(exc),file=sys.stderr)
         sys.exit(1)
