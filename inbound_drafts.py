@@ -117,9 +117,9 @@ class API:
 
     def call(self,path,method='GET',body=None):
         # 仅允许已知的本地端点；不跟随跳转、不使用环境代理。
-        if not re.fullmatch(r'(?:server/(?:status|getNewX25519Cert)|nodes/list|inbounds/(?:list|add|get/[1-9][0-9]*))',path):
+        if not re.fullmatch(r'(?:server/(?:status|getNewX25519Cert)|nodes/list|inbounds/(?:list|add|get/[1-9][0-9]*|setEnable/[1-9][0-9]*)|clients/(?:list|add|get/[A-Za-z0-9][A-Za-z0-9_-]{0,39}))',path):
             raise InboundError('不允许调用此接口。')
-        if method!=('POST' if path=='inbounds/add' else 'GET'):
+        if method!=('POST' if path in ('inbounds/add','clients/add') or path.startswith('inbounds/setEnable/') else 'GET'):
             raise InboundError('API 方法不匹配。')
         conn=LocalHTTPS(self.domain,2053,timeout=25,context=self.context)
         try:
@@ -138,9 +138,9 @@ class API:
             raise InboundError('本地 HTTPS API 连接或解析失败。若为写请求，提交结果可能未知，不自动重试。') from None
         finally:
             conn.close()
-        if not isinstance(value,dict) or value.get('success') is not True or 'obj' not in value:
+        if not isinstance(value,dict) or value.get('success') is not True or (method=='GET' and 'obj' not in value):
             raise InboundError('API 未报告成功或结构异常；不显示原始响应。')
-        return value['obj']
+        return value.get('obj')
 
 
 def private_record():
