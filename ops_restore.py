@@ -93,6 +93,57 @@ def replace_stopped(path,source,expected_guid):
         require(backup.sha(d)==backup.sha(source) and not sidecars(path),'恢复文件或 SQLite 状态变化。')
         os.replace(d,path);backup.sync_dir(path.parent)
 
+def restore_into_stopped(path,source,target):
+    """SQLite owns the destination journal; never remove or replace sidecars.
+
+    Caller proves service stopped and preserves the pre-write snapshot. The
+    SQLite Backup API commits through the destination database transaction.
+    Unknown outcomes must be inspected, never replayed.
+    """
+    backup.regular(path);backup.regular(source)
+    for p in sidecars(path):
+        backup.regular(p)
+    require(database_guard(source)==target,'恢复源内容变化。')
+    digest=backup.sha(source)
+    with tempfile.TemporaryDirectory(prefix='.verify-restore-',dir=path.parent) as tmp:
+        folder=pathlib.Path(tmp)
+        before=folder/'before.db'
+        backup.snapshot(path,before)
+        require(compatible(database_guard(before),target),'停止态数据库身份、设置或模式不同。')
+        with contextlib.closing(sqlite3.connect(source.as_uri()+'?mode=ro&immutable=1',uri=True)) as a, \
+             contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=5)) as b:
+            a.execute('PRAGMA trusted_schema=OFF')
+            b.execute('PRAGMA trusted_schema=OFF')
+            require(b.execute('PRAGMA locking_mode=EXCLUSIVE').fetchone()==('exclusive',),'SQLite 排他锁设置失败。')
+            deadline=__import__('time').monotonic()+60
+            def progress(*_):
+                require(__import__('time').monotonic()<deadline,'SQLite 恢复超时，禁止自动重试。')
+            a.backup(b,pages=256,progress=progress,sleep=.1)
+            require(b.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'恢复后 SQLite 完整性失败。')
+        after=folder/'after.db'
+        backup.snapshot(path,after)
+        require(database_guard(after)==target and backup.sha(source)==digest,'恢复后数据或原备份变化。')
+        require(business_digest(after)==business_digest(source),'恢复后业务表内容不同。')
+    backup.sync_dir(path.parent)
+
+
+def business_digest(path):
+    # Exact stopped-state business table content, no plaintext in logs.
+    import hashlib
+    with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables=('clients','inbounds','client_inbounds','client_traffics','node_client_traffics')
+        h=hashlib.sha256()
+        for table in tables:
+            if table not in names:
+                continue
+            h.update(table.encode()+b'\0')
+            for row in db.execute('SELECT * FROM '+table+' ORDER BY rowid'):
+                h.update(repr(row).encode()+b'\n')
+        return h.hexdigest()
+
+
 def environment():
     cert.root_required()
     require(not any(os.path.lexists(p) for p in (wizard.STATE,boot.STATE,drafts.JOURNAL,reload.STATE,transition.STATE,
@@ -144,13 +195,15 @@ def restore():
         boot.save_to(STATE,rec,initial=not os.path.lexists(STATE))
         try:
             cert.ok(['systemctl','stop','x-ui.service'],timeout=60);stopped()
-            require(checkpoint_stopped(backup.DB)==guid,'停止态数据库身份变化。')
-            stopped()
-            require(not sidecars(backup.DB) and compatible(database_guard(backup.DB),target),'停止后数据库状态变化。')
-            # Save exact stopped image, not just the pre-stop WAL snapshot.
-            old=backup.build([],[],local_db=backup.DB,root=HOLDS);rec['stopped_backup']=old.name;boot.save_to(STATE,rec)
+            # WAL-aware stopped snapshot, then SQLite transactional recovery.
+            old=backup.build([],[],local_db=backup.DB,root=HOLDS)
+            old_meta=backup.verify(old)
+            old_db=old/old_meta['panels'][0]['file']
+            require(compatible(database_guard(old_db),target),'停止后数据库身份或设置变化。')
+            rec['stopped_backup']=old.name;boot.save_to(STATE,rec)
             require(backup.sha(source)==rec['source_sha256'],'恢复源变化。')
-            replace_stopped(backup.DB,source,guid)
+            stopped()
+            restore_into_stopped(backup.DB,source,target)
             cert.ok(['systemctl','start','x-ui.service'],timeout=60)
             require(cert.ok(['systemctl','is-active','x-ui.service'])=='active','恢复后面板未运行。')
             panel.tls_probe(drafts.private_record()['domain'],reload.folder(drafts.private_record()['domain']))

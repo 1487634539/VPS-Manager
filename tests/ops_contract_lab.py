@@ -48,10 +48,10 @@ def exercise(root,p,worker):
         target=restore.database_guard(source)
         p.__exit__(None,None,None)
         db=p.db/'x-ui.db'
-        lab.check(restore.checkpoint_stopped(db)==target['guid'],'stopped SQLite checkpoint identity mismatch')
-        lab.check(not restore.sidecars(db),'checkpoint retains sidecars')
-        lab.check(restore.compatible(restore.database_guard(db),target),'test restore baseline differs')
-        restore.replace_stopped(db,source,target['guid'])
+        before=root/'stopped-before.db'
+        backup.snapshot(db,before)
+        lab.check(restore.compatible(restore.database_guard(before),target),'test restore baseline differs')
+        restore.restore_into_stopped(db,source,target)
         p.log=(p.folder/'restored-panel.log').open('wb')
         p.process=subprocess.Popen([str(p.bin/'x-ui'),'run'],cwd=p.bin,env=p.env,stdout=p.log,stderr=subprocess.STDOUT,start_new_session=True)
         for _ in range(40):

@@ -125,6 +125,19 @@ class Backup(unittest.TestCase):
         r.replace_stopped(self.src,src,guid)
         self.assertEqual(r.database_guard(self.src)['users'],1)
 
+    def test_transactional_restore_with_wal_preserves_source(self):
+        source=make_db(self.root/'restored-source.db')
+        with contextlib.closing(sqlite3.connect(source)) as db:
+            db.execute('INSERT INTO clients VALUES (2)');db.commit()
+        with contextlib.closing(sqlite3.connect(self.src)) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('INSERT INTO clients VALUES (1)');db.commit()
+        old=b.sha(source)
+        r.restore_into_stopped(self.src,source,r.database_guard(source))
+        check=self.root/'check.db';b.snapshot(self.src,check)
+        self.assertEqual(r.business_digest(check),r.business_digest(source))
+        self.assertEqual(b.sha(source),old)
+
     def test_stopped_checkpoint_preserves_wal_contents(self):
         with contextlib.closing(sqlite3.connect(self.src)) as db:
             db.execute('PRAGMA journal_mode=WAL')
