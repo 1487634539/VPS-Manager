@@ -7,6 +7,8 @@ loopback-only processes. All database files, credentials and logs are ephemeral.
 """
 import contextlib
 import hashlib
+import http.client
+import http.server
 import json
 import os
 import pathlib
@@ -17,9 +19,11 @@ import signal
 import socket
 import sqlite3
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # This script is not discovered as an offline test.
@@ -63,7 +67,7 @@ def cert(folder,env):
 
 
 class LabPanel:
-    def __init__(self,source,folder,base_env):
+    def __init__(self,source,folder,base_env,origin_port):
         self.folder=folder
         folder.mkdir(mode=0o700)
         self.bin=folder/'x-ui'
@@ -75,6 +79,7 @@ class LabPanel:
                       XUI_DB_FOLDER=str(self.db),XUI_BIN_FOLDER=str(self.bin/'bin'),
                       XUI_LOG_FOLDER=str(folder/'logs'),XUI_LOG_LEVEL='warning')
         self.port=port()
+        self.origin_port=origin_port
         self.path=secrets.token_hex(16)
         self.pin=cert(folder,self.env)
         self.process=None
@@ -99,6 +104,14 @@ class LabPanel:
             for k,v in [('subEnable','false'),('subListen','127.0.0.1'),('subPort',str(port()))]:
                 db.execute('DELETE FROM settings WHERE key=?',(k,))
                 db.execute('INSERT INTO settings(key,value) VALUES (?,?)',(k,v))
+            # Fixture only: allow forwarding exclusively to the ephemeral local
+            # origin. No production Xray template or firewall is changed.
+            template=json.loads("{\"api\":{\"services\":[\"HandlerService\",\"LoggerService\",\"StatsService\",\"RoutingService\"],\"tag\":\"api\"},\"inbounds\":[{\"listen\":\"127.0.0.1\",\"port\":62789,\"protocol\":\"tunnel\",\"settings\":{\"rewriteAddress\":\"127.0.0.1\"},\"tag\":\"api\"}],\"log\":{\"access\":\"none\",\"dnsLog\":false,\"error\":\"\",\"loglevel\":\"warning\",\"maskAddress\":\"\"},\"metrics\":{\"listen\":\"127.0.0.1:11111\",\"tag\":\"metrics_out\"},\"outbounds\":[{\"protocol\":\"blackhole\",\"settings\":{},\"tag\":\"blocked\"},{\"protocol\":\"freedom\",\"settings\":{},\"tag\":\"direct\"}],\"policy\":{\"levels\":{\"0\":{\"statsUserDownlink\":true,\"statsUserUplink\":true}},\"system\":{\"statsInboundDownlink\":true,\"statsInboundUplink\":true,\"statsOutboundDownlink\":false,\"statsOutboundUplink\":false}},\"routing\":{\"domainStrategy\":\"AsIs\",\"rules\":[{\"inboundTag\":[\"api\"],\"outboundTag\":\"api\",\"type\":\"field\"},{\"ip\":[\"127.0.0.1\"],\"port\":\"ORIGIN_PORT\",\"outboundTag\":\"direct\",\"type\":\"field\"}]},\"stats\":{}}")
+            template['inbounds'][0]['port']=port()
+            template['metrics']['listen']='127.0.0.1:'+str(port())
+            template['routing']['rules'][1]['port']=str(self.origin_port)
+            db.execute("DELETE FROM settings WHERE key='xrayTemplateConfig'")
+            db.execute("INSERT INTO settings(key,value) VALUES ('xrayTemplateConfig',?)",(json.dumps(template),))
             db.commit()
         self.api=inv.ReadAPI('https://'+DOMAIN+':'+str(self.port)+'/'+self.path,self.token,True)
         self.api.context=ssl.create_default_context(cafile=str(self.folder/'fullchain.pem'))
@@ -173,7 +186,143 @@ def edit(p,name,fields):
     users.verify_change(p.user,before,name,'edit',fields,users.links(old),old)
 
 
-def exercise(master,worker):
+
+PAYLOAD=b'VPS-Manager isolated test\n'*(256*1024//26)
+PAYLOAD=PAYLOAD.ljust(256*1024,b'.')
+assert len(PAYLOAD)==256*1024
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.seen.add(self.path)
+        self.send_response(200)
+        self.send_header('Content-Length',str(len(PAYLOAD)))
+        self.end_headers()
+        try:
+            self.wfile.write(PAYLOAD)
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+
+    def log_message(self,*args):
+        pass
+
+
+@contextlib.contextmanager
+def origin():
+    with http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin) as server:
+        server.seen=set()
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def trojan(p,inbound_id,password,server,*,allowed):
+    """Real TLS/Trojan TCP request; no external destination or client binary."""
+    row=next(r for r in p.api.get('inbounds/options') if r['id']==inbound_id)
+    dest=server.server_address[1]
+    path='/'+secrets.token_hex(16)
+    request=('GET '+path+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode()
+    frame=(hashlib.sha224(password.encode()).hexdigest().encode()+b'\r\n'
+           +b'\x01\x01'+socket.inet_aton('127.0.0.1')+struct.pack('!H',dest)+b'\r\n'+request)
+    context=ssl.create_default_context(cafile=str(p.folder/'fullchain.pem'))
+    context.set_alpn_protocols(['http/1.1'])
+    success=False
+    # TLS verification failure is not evidence of authorization denial.
+    with socket.create_connection(('127.0.0.1',row['port']),timeout=5) as raw:
+        with context.wrap_socket(raw,server_hostname=DOMAIN) as tls:
+            try:
+                tls.sendall(frame)
+                response=http.client.HTTPResponse(tls)
+                try:
+                    response.begin()
+                    success=response.status==200 and response.read(len(PAYLOAD)+1)==PAYLOAD
+                finally:
+                    response.close()
+            except (OSError,http.client.HTTPException):
+                if allowed:
+                    raise RuntimeError('authorized tunnel failed') from None
+    if allowed:
+        check(success and path in server.seen,'authorized payload did not traverse tunnel')
+    else:
+        check(not success and path not in server.seen,'unauthorized request reached origin')
+
+
+def usage(p,email):
+    d=p.user.read('detail',email)
+    return inv.integer(d.get('usedTraffic'))
+
+
+def await_usage(p,email,minimum,timeout=45):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        value=usage(p,email)
+        if value>=minimum:
+            return value
+        time.sleep(1)
+    raise RuntimeError('traffic accounting deadline exceeded')
+
+
+def data_plane(master,worker,local,one,selected,after,server):
+    global STAGE
+    STAGE='actual two-node Trojan access and isolation'
+    global_password=after['au']['labglobal']['client']['password']
+    # Both endpoints must be genuinely usable, not just API-enabled.
+    trojan(master,local,global_password,server,allowed=True)
+    trojan(worker,one,global_password,server,allowed=True)
+    body=boot.payload('lablocal',[local],['trojan'],0,0,'never',1)
+    def add(before,body,ids):
+        email=body['client']['email']
+        cluster.precheck(before,email,'add',body['client'],ids)
+        return cluster.mutations(master.user,before,email,'add',body['client'],ids,
+            lambda o,e,t:cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    after=add(after,body,[local])
+    pw=body['client']['password']
+    trojan(master,local,pw,server,allowed=True)
+    trojan(worker,one,pw,server,allowed=False)
+    trojan(worker,one,global_password,server,allowed=True)
+    print('LIVE Trojan local-only user denied on worker; authorized controls passed',flush=True)
+
+    STAGE='actual aggregate usage and shared quota exhaustion'
+    body=boot.payload('labmeter',selected,['trojan'],1,0,'never',1)
+    body['client']['totalGB']=640*1024
+    after=add(after,body,selected)
+    pw=body['client']['password']
+    size=len(PAYLOAD)
+    check(usage(master,'labmeter')==0,'fresh meter not zero')
+    trojan(master,local,pw,server,allowed=True)
+    first=await_usage(master,'labmeter',size)
+    check(first<size+16*1024,'local count exceeded expected traffic')
+    trojan(worker,one,pw,server,allowed=True)
+    second=await_usage(master,'labmeter',2*size)
+    check(second<2*size+32*1024,'worker traffic counted more than expected')
+    check(second<body['client']['totalGB'],'quota exhausted before combined threshold')
+    # A third transfer crosses the shared cap, while neither physical node
+    # alone has transferred the quota. Poll only, never fake traffic in SQLite.
+    trojan(worker,one,pw,server,allowed=True)
+    await_usage(master,'labmeter',3*size)
+    STAGE='actual exhausted quota denies both endpoints'
+    # Upstream enforcement is eventual; configuration enable flags alone
+    # cannot establish denial. Wait for the master/worker data planes.
+    deadline=time.monotonic()+65
+    while True:
+        try:
+            trojan(master,local,pw,server,allowed=False)
+            trojan(worker,one,pw,server,allowed=False)
+            break
+        except RuntimeError:
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(5)
+    trojan(master,local,global_password,server,allowed=True)
+    trojan(worker,one,global_password,server,allowed=True)
+    print('LIVE measured aggregate traffic and eventual quota denial on both nodes: passed',flush=True)
+
+
+def exercise(master,worker,server):
     global STAGE
     STAGE='create two disabled worker inbounds'
     one,tag=inbound(worker,'Lab-Selected')
@@ -274,6 +423,7 @@ def exercise(master,worker):
     after=run(after,'permissions',{},selected)
     check(users.links(after['bu']['labglobal'])==[one],'worker authorization not restored')
     print('LIVE master-only cross-server create/quota/disable/enable/revoke/attach: passed',flush=True)
+    data_plane(master,worker,local,one,selected,after,server)
     STAGE='node delete protection and disable'
     master.request('nodes/del/'+str(ident),denied=True)
     master.request('nodes/setEnable/'+str(ident),{'enable':False})
@@ -302,11 +452,11 @@ def main():
         unpack.mkdir()
         source=panel.unpack(archive,unpack)
         STAGE='start two isolated panels'
-        with LabPanel(source,root/'master',env) as master,LabPanel(source,root/'worker',env) as worker:
+        with origin() as server, LabPanel(source,root/'master',env,server.server_address[1]) as master, LabPanel(source,root/'worker',env,server.server_address[1]) as worker:
             check(users.guid(master.user)!=users.guid(worker.user),'same panel identity')
             print('LIVE two independent v3.12.0 panels started',flush=True)
-            exercise(master,worker)
-    print('LIVE CONTRACT CHECKS PASSED (no real proxy traffic test)',flush=True)
+            exercise(master,worker,server)
+    print('LIVE CONTRACT CHECKS PASSED (Trojan loopback data plane only)',flush=True)
 
 
 if __name__=='__main__':
