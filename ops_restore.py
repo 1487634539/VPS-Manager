@@ -60,6 +60,26 @@ def compatible(a,b):
 def sidecars(path):
     return [pathlib.Path(str(path)+x) for x in ('-wal','-shm','-journal') if os.path.lexists(str(path)+x)]
 
+def checkpoint_stopped(path):
+    """Only after an independently confirmed clean service stop.
+    Use SQLite's own recovery/checkpoint and journal transition; never rm
+    sidecars or pretend an immutable main file contains uncheckpointed WAL.
+    """
+    backup.regular(path)
+    for p in sidecars(path):
+        backup.regular(p)
+    with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=5)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        require(db.execute('PRAGMA locking_mode=EXCLUSIVE').fetchone()==('exclusive',),'SQLite 排他锁设置失败。')
+        row=db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        require(row in ((0,0,0),(0,-1,-1)),'SQLite WAL checkpoint 未完成或存在其他连接。')
+        require(db.execute('PRAGMA journal_mode=DELETE').fetchone()==('delete',),'SQLite 未能安全退出 WAL 模式。')
+        require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'停止态 SQLite 完整性失败。')
+    require(not sidecars(path),'SQLite 仍保留 WAL/SHM/journal，禁止覆盖。')
+    backup.sync_dir(path.parent)
+    return backup.db_info(path)
+
+
 def replace_stopped(path,source,expected_guid):
     # Caller must independently prove service stopped. This primitive never
     # unlinks a WAL/journal, never follows a symlink, and installs atomically.
@@ -124,6 +144,8 @@ def restore():
         boot.save_to(STATE,rec,initial=not os.path.lexists(STATE))
         try:
             cert.ok(['systemctl','stop','x-ui.service'],timeout=60);stopped()
+            require(checkpoint_stopped(backup.DB)==guid,'停止态数据库身份变化。')
+            stopped()
             require(not sidecars(backup.DB) and compatible(database_guard(backup.DB),target),'停止后数据库状态变化。')
             # Save exact stopped image, not just the pre-stop WAL snapshot.
             old=backup.build([],[],local_db=backup.DB,root=HOLDS);rec['stopped_backup']=old.name;boot.save_to(STATE,rec)

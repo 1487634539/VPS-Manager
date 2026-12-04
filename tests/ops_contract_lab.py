@@ -48,7 +48,8 @@ def exercise(root,p,worker):
         target=restore.database_guard(source)
         p.__exit__(None,None,None)
         db=p.db/'x-ui.db'
-        lab.check(not restore.sidecars(db),'clean stopped panel retains sidecars')
+        lab.check(restore.checkpoint_stopped(db)==target['guid'],'stopped SQLite checkpoint identity mismatch')
+        lab.check(not restore.sidecars(db),'checkpoint retains sidecars')
         lab.check(restore.compatible(restore.database_guard(db),target),'test restore baseline differs')
         restore.replace_stopped(db,source,target['guid'])
         p.log=(p.folder/'restored-panel.log').open('wb')
