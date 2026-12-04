@@ -2,7 +2,7 @@
 GROUPS=(
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
-  ('继续未完成部署','deploy-run'),('从批量计划导入并部署','deploy-import'),('一键交付检查','release-check'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
+  ('继续未完成部署','deploy-run'),('批量计划只读校验','deploy-plan-check'),('从批量计划导入并部署','deploy-import'),('一键交付检查','release-check'),('交付检查 JSON 输出','release-check-json'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),

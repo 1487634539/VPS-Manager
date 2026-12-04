@@ -31,6 +31,7 @@ def validate(data):
     require(len({p['prefix'] for p in plans})==len(plans),'节点名称前缀重复。')
     domains=[v for p in plans for v in p['domains'].values()]
     require(len(domains)==len(set(domains)),'存在重复部署域名。')
+    require(all(p['target'] not in domains for p in plans),'REALITY 目标不能是同一批部署域名。')
     require(all(p['zone']==master['zone'] for p in plans),'批量部署只支持同一 DNS 区域。')
     for p in plans[1:]:
         peer=wizard.worker_peer(p)
@@ -55,6 +56,18 @@ def select_local(plans,ip):
     require(len(matches)==1,'批量文件中没有唯一匹配本机的计划。')
     public.interface_check(ip)
     return matches[0]
+
+def review():
+    cert.root_required()
+    raw=input('root 私有批量 JSON 文件的绝对路径：').strip()
+    path=pathlib.Path(raw)
+    require(path.is_absolute() and len(raw)<=4096,'需要绝对文件路径。')
+    plans=load(path)
+    for p in plans:
+        print(p['role']+' / '+p['options']['region']+' / '+p['ip']+' / '+p['options']['mode']+' / '+str(len(wizard.steps(p)))+' 步')
+    print('[通过] 批量计划结构及服务器间约束；未核验真实接口、DNS、证书或远端服务，未保存本机计划。')
+    return True
+
 
 def import_and_run(run):
     cert.root_required()

@@ -213,6 +213,18 @@ def migration_guard(*,exclude=None):
     for path in paths:
         if path!=exclude and os.path.lexists(path):
             require(boot.private_json(path).get('phase')=='verified','固定服务迁移未确认，禁止切换版本。')
+    # Do not switch code during unrelated uncertain writes. These are fixed
+    # private journals; no user-controlled paths or automatic reconciliation.
+    gates=((pathlib.Path('/etc/vps-manager/deploy-plan.json'),('complete','handoff')),
+           (pathlib.Path('/etc/vps-manager/cluster-transition.json'),('ready',)),
+           (ops.ROOT/'local-restore.json',('verified',)),
+           (ops.ROOT/'panel-maintenance.json',('verified','rolled-back')))
+    for path,phases in gates:
+        if os.path.lexists(path):
+            state=boot.private_json(path)
+            require(state.get('phase') in phases or
+                    (path.name=='deploy-plan.json' and state.get('phase')=='ready' and state.get('next')==0),
+                    '存在未完成部署、集群维护、恢复或面板维修；先在原版本核验。')
 
 
 def switch(*,target=None):

@@ -35,6 +35,10 @@ def inspect():
     cert.root_required()
     update.migration_guard()
     current=update.current_release().name
+    require(not os.path.lexists(update.STATE) or boot.private_json(update.STATE).get('phase') in ('verified','rolled-back'),
+            '上次 CLI 切换未确认，请先核验或受控回滚。')
+    if current==TARGET:
+        update.read_release(update.RELEASES/TARGET)
     pinned=update.pinned_versions()
     timer=None
     if os.path.lexists(ops.STATE):

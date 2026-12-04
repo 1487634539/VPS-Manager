@@ -130,6 +130,13 @@ def collect():
                         ('外部客户端实际四协议及权限拒绝','公网 DNS 与真实 CA 续签',
                          '真实服务器重启后服务与 SSH','长期流量/周重置','生产集群恢复及在用服务迁移')]}
     
+def check_json():
+    import json
+    report=collect()
+    print(json.dumps(report,ensure_ascii=False,indent=2))
+    return all(x['status']=='passed' for x in report['checks'])
+
+
 def check():
     report=collect()
     print('【v1.0.0 本机交付检查】 '+report['time'])

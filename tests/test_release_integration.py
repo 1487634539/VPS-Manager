@@ -42,6 +42,7 @@ class FleetPlan(unittest.TestCase):
             lambda p,q:q['options'].update(worker_master_ip='9.9.9.9'),
             lambda p,q:q['options'].update(worker_reload=False),
             lambda p,q:q.update(token='not-allowed'),
+            lambda p,q:q.update(target=p['domains']['node']),
         ):
             data=fleet()
             mutation(*data['plans'])
@@ -92,6 +93,15 @@ class Upgrade(unittest.TestCase):
             with self.assertRaises(monitor.OpsError): upgrade.run()
             timer.assert_called_once_with()
 
+    def test_pending_business_journal_blocks_version_change(self):
+        gate=pathlib.Path('/etc/vps-manager/deploy-plan.json')
+        with patch.object(upgrade.update.os.path,'lexists',side_effect=lambda p:p==gate), \
+             patch.object(upgrade.boot,'private_json',return_value={'phase':'pending','next':2}):
+            with self.assertRaises(monitor.OpsError): upgrade.update.migration_guard()
+        with patch.object(upgrade.update.os.path,'lexists',side_effect=lambda p:p==gate), \
+             patch.object(upgrade.boot,'private_json',return_value={'phase':'ready','next':0}):
+            upgrade.update.migration_guard()
+
     def test_cancel_stops_workflow(self):
         with patch.object(upgrade,'inspect',return_value={'action':'timer'}),patch.object(upgrade,'migrate_timer',return_value=False), \
              patch.object(upgrade,'status') as status,patch.object(upgrade.fleet,'upgrade') as other:
@@ -121,6 +131,14 @@ class Readiness(unittest.TestCase):
             self.assertTrue(ready.check())
         self.assertIn('待实机证据',out.getvalue())
         self.assertIn('不是生产发布授权',out.getvalue())
+
+    def test_json_report_external_not_verified(self):
+        import json
+        report={'time':'now','checks':[{'check':'本机','status':'failed'}],
+                'external':[{'check':'公网','status':'not-verified'}]}
+        with patch.object(ready,'collect',return_value=report),contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(ready.check_json())
+        self.assertEqual(json.loads(out.getvalue()),report)
 
     def test_failure_exit_code(self):
         with patch.dict(manager.ACTIONS,{'release-check':lambda:False}):
