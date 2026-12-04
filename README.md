@@ -1,6 +1,6 @@
 # VPS-Manager
 
-中文 VPS 集中管理与自动化部署工具。当前候选为 **v0.8.0 开发预览版**，集中部署及多 VPS 管理开发预览；不是生产正式版。
+中文 VPS 集中管理与自动化部署工具。当前为 **v0.8.0 开发预览版**，集中部署及多 VPS 管理开发预览；不是生产正式版。
 
 ## 当前可以使用
 
@@ -118,10 +118,27 @@ DNS 新增和面板 API Token 通过隐藏输入读取，仅在进程内存中�
 TUIC 首次跨节点计量 295200 B（载荷 262144 B）超出既定阈值，原标准不变的第二次运行通过（262548/524894/787240 B 对应一/二/三次载荷）。首次异常根因未确定，保留为长时间多轮计量验收风险；不得据此承诺硬实时计量。
 末次代码变更仅涉及从机入口就绪/未提交状态检查及测试和文档，历史合约使用 f251799f，最终部署与离线合约使用 e88f21d0；不声称所有测试运行于同一 SHA。完整实机及生产验收仍未执行。
 
-## v0.8.0 受管多服务器生命周期候选版
+## v0.8.0 受管多服务器生命周期
 
 受管登记扩展至一主七从；已有独立测试面板接入、集中授权、两阶段迁移、空闲入站停用及退役、维护暂停/恢复、管理端点及地区修改、原订阅 Token 联动、完整备份与写后证据恢复。旧版固定服务路径需通过 fleet-upgrade 迁移。管理地址迁移支持健康时准备、旧端点失效后提交新端点，要求同一实例、原配置和独立 custom 数据面域名不变。实际 VPS 网络、DNS、证书、防火墙切换需另行完成。上游 v3.12.0 无已审查的无损同步范围缩减接口，禁止直接缩减。详见 [v0.8.0 多服务器验收计划](docs/v0.8.0多服务器验收计划.md)。
 
-候选尚未合并。[八面板与生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47312997103)、[420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47319823023)、[已有用户及实际管理地址变更合约](https://github.com/1487634539/VPS-Manager/actions/runs/47319527138) 的 lifecycle job、[四协议原阈值](https://github.com/1487634539/VPS-Manager/actions/runs/47319526465) 已通过。TUIC 重复计量异常根因尚未确认；最终候选集中回归以 Actions 为准。实机和生产验收未完成。
+前期候选记录：[八面板与生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47312997103)、[420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47319823023)、[已有用户及实际管理地址变更合约](https://github.com/1487634539/VPS-Manager/actions/runs/47319527138) 的 lifecycle job、[四协议原阈值](https://github.com/1487634539/VPS-Manager/actions/runs/47319526465) 已通过。TUIC 重复计量异常根因尚未确认；最终候选集中回归以 Actions 为准。实机和生产验收未完成。
 
-最终候选 ae7a57e3 的 [真实八面板及生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47320215096)（含旧地址不可达后迁移）通过；[四协议矩阵](https://github.com/1487634539/VPS-Manager/actions/runs/47320214997) 的 TUIC 再次超阈值，故未满足整版合并条件。新增独立源站线速字节证据及三组 TUIC 复现矩阵，保留原阈值，不将复测通过等同根因修复。
+最终候选 ae7a57e3 的 [真实八面板及生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47320215096)（含旧地址不可达后迁移）通过；[四协议矩阵](https://github.com/1487634539/VPS-Manager/actions/runs/47320214997) 的 TUIC 再次超阈值，当时未满足整版合并条件。新增独立源站线速字节证据及三组 TUIC 复现矩阵，保留原阈值，不将复测通过等同根因修复。
+
+### v0.8.0 开发预览验收记录
+
+| 验收 | 提交 | 结果 |
+| --- | --- | --- |
+| [420项离线](https://github.com/1487634539/VPS-Manager/actions/runs/47326252785) | 5201b71c | 通过 |
+| [四协议，含三个独立 TUIC 样本](https://github.com/1487634539/VPS-Manager/actions/runs/47326252687) | 5201b71c | 6/6 jobs 通过 |
+| [八面板及生命周期](https://github.com/1487634539/VPS-Manager/actions/runs/47320215096) | ae7a57e3 | 两个 job 通过 |
+| [部署](https://github.com/1487634539/VPS-Manager/actions/runs/47326252635) | 5201b71c | 通过 |
+| [在线订阅](https://github.com/1487634539/VPS-Manager/actions/runs/47326252557) | 5201b71c | 通过 |
+| [三面板及网络](https://github.com/1487634539/VPS-Manager/actions/runs/47326252666) | 5201b71c | 通过 |
+| [双面板](https://github.com/1487634539/VPS-Manager/actions/runs/47320215175) | ae7a57e3 | 通过 |
+| [日/月周期](https://github.com/1487634539/VPS-Manager/actions/runs/47320215055) | ae7a57e3 | 通过 |
+
+TUIC 原测试重试可引入先前中断连接的额外流量；旧记录中 295200−262346=32854 B，等于一次 HTTP 请求86 B 加32 KiB 缓冲区。将认证就绪探测与单次大载荷分离后，三个独立样本首次累计 262762/262554/262757 B，第三次累计 787870/787662/787865 B，均通过原阈值及实际耗尽拒绝，源站每个正式载荷请求均仅一次。与记录的 HTTP 探测及响应字节基本一致。证据支持旧测试污染假设，不能追溯证明每一次历史异常原因，也未修改上游二进制或证明中断传输及长期计量完全正确。
+
+生产业务代码与 ae7a57e3 相同；后续提交仅调整隔离测试及文档。双面板与周期最终重跑结果见 [双面板重跑](https://github.com/1487634539/VPS-Manager/actions/runs/47326252606) 和 [日/月重跑](https://github.com/1487634539/VPS-Manager/actions/runs/47326252624)，不将运行中的测试计为通过。真实 Debian、CA、外网、GUI、长期计量仍需实机验收。无损 selected 范围缩减、任意旧生产 VPS 自动接管及操作系统网络自动迁移不在本版可用范围内。
