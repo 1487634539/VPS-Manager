@@ -439,6 +439,12 @@ def execute(s,dns_apply,dns_plan,backup):
     while s['next']<len(seq):
         step=seq[s['next']]
         print('\n【'+str(s['next']+1)+'/'+str(len(seq))+'】'+step,flush=True)
+        # Recheck the saved firewall before every later operation, including after resume.
+        # A precondition failure does not imply a write was attempted.
+        if s['next']>seq.index('firewall-persist'):
+            public.check_firewall()
+        if step.startswith('dns:') or (s['plan']['acme']=='dns' and step.startswith(('cert-test:','cert-issue:'))):
+            token()
         if step in CHECKPOINTS:
             s['phase']='waiting'
             save(s)
