@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Real hourly reset at a private fixture's local clock boundary.
+No global clock adjustment, production credentials, simulated byte counters,
+or manual reset API call. Both panels use independent temporary TZ files.
+"""
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+import panel_contract_lab as lab
+
+
+def zone(root,name,offset):
+    # zic accepts minute-resolution offsets; keep them inside +/- 24h.
+    sign='-' if offset<0 else ''
+    h,m=divmod(abs(offset),60)
+    definition=root/(name+'.txt')
+    definition.write_text('Zone '+name+' '+sign+str(h)+':'+str(m).zfill(2)+' - LAB\n')
+    subprocess.run(['zic','-d',str(root),str(definition)],check=True,
+                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return str(root/name)
+
+
+def run(master,worker,server,boundary):
+    local,_=lab.inbound(master,'Cycle-Master')
+    remote,tag=lab.inbound(worker,'Cycle-Worker')
+    lab.create(master,'cyclecontrol',local)
+    lab.create(worker,'cycleworker',remote)
+    for p,i in ((master,local),(worker,remote)):
+        p.request('inbounds/setEnable/'+str(i),{'enable':True})
+    plan=lab.registration.prepare(master.api,worker.api,[tag])
+    body={'name':'cycle-edge','remark':'','scheme':'https','address':'127.0.0.1',
+          'port':worker.port,'basePath':'/'+worker.path+'/','apiToken':worker.token,
+          'enable':True,'allowPrivateAddress':True,'tlsVerifyMode':'pin',
+          'pinnedCertSha256':worker.pin,'inboundSyncMode':'selected','inboundTags':[tag],
+          'outboundTag':''}
+    node=master.request('nodes/add',body)['id']
+    lab.registration.verify_sync(master.api,worker.api,plan,node,'cycle-edge',allow_lab=True)
+    before=lab.synchronized(master,worker)
+    target=sorted([local,before['mapping'][remote]])
+    def mutate(before,email,op,expected):
+        lab.cluster.precheck(before,email,op,expected,target)
+        return lab.cluster.mutations(master.user,before,email,op,expected,target,
+            lambda o,e,t:lab.cluster.verify_result(master.api,worker.api,before,email,o,e,t,lab=True))
+    # Independent controls: never reset, and a deliberately disabled hourly user.
+    for email,cycle in (('cycleactive','hourly'),('cyclemanual','hourly'),('cyclenever','never')):
+        body=lab.boot.payload(email,target,['trojan'],1,0,cycle,1)
+        before=mutate(before,email,'add',body['client'])
+        pw=body['client']['password']
+        lab.trojan(master,local,pw,server,allowed=True)
+        lab.trojan(worker,remote,pw,server,allowed=True)
+        lab.await_usage(master,email,2*len(lab.PAYLOAD))
+        before=lab.synchronized(master,worker)
+    before=mutate(before,'cyclemanual','disable',{'enable':False})
+    control={n:lab.usage(master,n) for n in ('cyclemanual','cyclenever')}
+    lab.check(all(n>=2*len(lab.PAYLOAD) for n in control.values()),'control traffic not ready')
+    lab.check(time.time()<boundary-10,'fixture setup missed scheduler boundary')
+    lab.check(lab.usage(master,'cycleactive')>=2*len(lab.PAYLOAD),'no measured pre-reset traffic')
+    # The worker's local boundary is deliberately 30 minutes away.
+    # Verify neither a manual reset nor worker scheduler can explain this result.
+    deadline=boundary+90
+    while time.time()<deadline:
+        if lab.usage(master,'cycleactive')==0 and lab.usage(worker,'cycleactive')==0:
+            lab.check(time.time()>=boundary,'unexpected reset before scheduler boundary')
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError('native hourly reset did not reach both panels')
+    after=lab.synchronized(master,worker)
+    for n,v in control.items():
+        lab.check(lab.usage(master,n)==v,'unrelated or manually disabled account was reset')
+    lab.check(after['au']['cyclemanual']['client']['enable'] is False,'manual disable lost')
+    lab.check(after['au']['cycleactive']['client']['enable'] is True,'active account disabled')
+    lab.check(lab.cluster.baseline(before)==lab.cluster.baseline(after),'periodic reset changed configuration')
+    pw=after['au']['cycleactive']['client']['password']
+    lab.trojan(master,local,pw,server,allowed=True)
+    lab.trojan(worker,remote,pw,server,allowed=True)
+    lab.await_usage(master,'cycleactive',2*len(lab.PAYLOAD))
+    print('LIVE PERIODIC hourly master scheduler resets both counters; manual disable and never-reset controls preserved',flush=True)
+
+
+def main():
+    lab.check(os.environ.get('GITHUB_ACTIONS')=='true' and
+              os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and os.geteuid()!=0,
+              'requires disposable GitHub-hosted runner')
+    rootpath=pathlib.Path(os.environ['RUNNER_TEMP'])
+    lab.check(rootpath.is_dir() and not rootpath.is_symlink(),'runner temp unavailable')
+    os.umask(0o077)
+    env={k:v for k,v in os.environ.items() if not k.startswith(('XUI_','LD_','NODE_TOKEN_'))}
+    with tempfile.TemporaryDirectory(prefix='vps-cycle-',dir=rootpath) as tmp:
+        root=pathlib.Path(tmp)
+        archive=root/'release.tar.gz'
+        lab.panel.download(lab.panel.UPSTREAM+'/x-ui-linux-amd64.tar.gz',archive,lab.panel.MAX_ARCHIVE)
+        lab.check(lab.panel.file_sha(archive)==lab.SHA,'release SHA256 mismatch')
+        unpack=root/'unpack'
+        unpack.mkdir()
+        source=lab.panel.unpack(archive,unpack)
+        # Choose a local hourly boundary about 4 minutes ahead without
+        # modifying host clock or system timezone.
+        boundary=(int(time.time())//60+5)*60
+        minute=(boundary//60)%60
+        offset=-minute
+        me=dict(env,TZ=zone(root,'LabMaster',offset))
+        we=dict(env,TZ=zone(root,'LabWorker',offset+30))
+        with lab.origin() as server,lab.LabPanel(source,root/'master',me,server.server_address[1]) as master,lab.LabPanel(source,root/'worker',we,server.server_address[1]) as worker:
+            run(master,worker,server,boundary)
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as exc:
+        print('LIVE PERIODIC FAILED ('+type(exc).__name__+')',file=sys.stderr)
+        if isinstance(exc,(RuntimeError,lab.cluster.ClusterError,lab.users.UserError,lab.boot.ClientError)):
+            print(str(exc),file=sys.stderr)
+        sys.exit(1)
