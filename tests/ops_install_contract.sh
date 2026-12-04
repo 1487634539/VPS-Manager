@@ -57,7 +57,16 @@ rm "$release/preflight.py"
 mv "$release/preflight.saved" "$release/preflight.py"
 chmod 0777 "$release"
 reject_install
+chmod 0700 "$release"
+# Active releases must not be silently chmod'ed, even when exact bytes match.
+reject_install
+[[ $(stat -c %a "$release") == 700 ]]
 chmod 0755 "$release"
+# Check actual unprivileged traversal/read access while the manifest remains private.
+runuser -u nobody -- test -r "$release/subscription_center.py"
+if runuser -u nobody -- test -r "$release/release-manifest.json"; then
+    echo 'manifest readable by unprivileged user'; exit 1
+fi
 # Dangling/regular current and conflicting command path must not be replaced.
 rm /opt/vps-manager/current
 printf 'keep-me\n' >/opt/vps-manager/current

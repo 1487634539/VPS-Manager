@@ -104,16 +104,23 @@ def stage_archive(archive,commit,digest,*,releases=RELEASES,required=None):
         dest=releases/v
         require(not os.path.lexists(dest),'目标版本已存在；拒绝覆盖。')
         boot.save_to(d/'release-manifest.json',{'schema':1,'commit':commit,'archive_sha256':digest,'files':files},initial=True)
+        # The caller uses umask 077; mkdir(0755) alone leaves mode 0700.
+        # DynamicUser subscription services must traverse the published release.
+        d.chmod(0o755)
         backup.sync_dir(d);os.rename(d,dest);backup.sync_dir(releases)
         return dest
 
 def read_release(p):
-    trusted_dir(p)
+    trusted_dir(ROOT);trusted_dir(RELEASES);trusted_dir(p)
     require(p.parent==RELEASES and version(p/'VERSION')==p.name,'版本路径异常。')
+    require(all(x.stat().st_mode&0o001 for x in (ROOT,RELEASES,p)),
+            '版本目录无法供非 root 服务访问；请按核验安装手册处理，禁止切换。')
     m=boot.private_json(p/'release-manifest.json')
     require(m.get('schema')==1 and ((m.get('commit') is None and m.get('archive_sha256') is None) or
             (re.fullmatch(r'[0-9a-f]{40}',m.get('commit','')) and re.fullmatch(r'[0-9a-f]{64}',m.get('archive_sha256',''))))
             and m.get('files')==release_files(p),'暂存版本文件摘要变化。')
+    require(all((p/name).stat().st_mode&0o004 for name in m['files']),
+            '版本代码不可供非 root 服务读取，禁止切换。')
     return m
 
 def stage():

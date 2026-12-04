@@ -215,8 +215,16 @@ class Updates(unittest.TestCase):
             entries=[(prefix+'VERSION',b'1.0.0\n'),(prefix+'manager.py',b'print("fixture")\n')]
             a=self.archive(root,entries)
             with self.assertRaises(m.OpsError): u.stage_archive(a,commit,'b'*64,releases=root,required={'manager.py','VERSION'})
-            out=u.stage_archive(a,commit,b.sha(a),releases=root,required={'manager.py','VERSION'})
+            import os,stat
+            before=os.umask(0o077)
+            try:
+                out=u.stage_archive(a,commit,b.sha(a),releases=root,required={'manager.py','VERSION'})
+            finally:
+                os.umask(before)
             self.assertEqual(out.name,'1.0.0')
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode),0o755)
+            self.assertEqual(stat.S_IMODE((out/'manager.py').stat().st_mode),0o755)
+            self.assertEqual(stat.S_IMODE((out/'release-manifest.json').stat().st_mode),0o600)
             with self.assertRaises(m.OpsError): u.stage_archive(a,commit,b.sha(a),releases=root,required={'manager.py','VERSION'})
 
     def test_archive_traversal_refused(self):

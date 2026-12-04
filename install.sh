@@ -123,7 +123,7 @@ def installed_version():
     read_regular(target/'manager.py',trusted=True)
     return target
 
-def verify_existing(release,files):
+def verify_existing(release,files,old):
     s=release.lstat()
     require(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,
             '同版本目录类型或权限异常。')
@@ -141,6 +141,17 @@ def verify_existing(release,files):
             '安装来源记录异常。')
     if commit:
         require(provenance==(commit,archive_digest),'同版本来源记录不同；不能补写或冒充已核验来源。')
+    # Repair only a verified, inactive 0700 directory created by the 0.9
+    # staging implementation, and only on explicit pinned remote restaging.
+    if stat.S_IMODE(s.st_mode)==0o700:
+        require(commit and stage_only=='true' and old is not None and old!=release,
+                '版本目录不可供服务访问；仅支持同源远程暂存修复未激活的旧暂存目录。')
+        require(all((release/name).stat().st_mode&0o004 for name in files),
+                '旧暂存代码不可供服务读取，拒绝修复。')
+        release.chmod(0o755);sync_dir(release);sync_dir(releases)
+        print('[成功] 已校验同一来源及全部摘要，仅修复未激活的旧暂存目录权限。')
+    require(release.stat().st_mode&0o001 and all((release/name).stat().st_mode&0o004 for name in files),
+            '版本目录或代码不能供非 root 服务访问。')
 
 def main():
     data={name:read_regular(source/name) for name in expected}
@@ -151,6 +162,7 @@ def main():
     files={name:hashlib.sha256(value).hexdigest() for name,value in sorted(data.items())}
     for path,mode in ((root,0o755),(releases,0o755),(config,0o700),(ops,0o700),(backups,0o700)):
         ensure_directory(path,mode)
+    require(all(p.stat().st_mode&0o001 for p in (root,releases)),'安装父目录不可供非 root 服务访问。')
     fd=os.open(ops/'lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
     with os.fdopen(fd,'wb') as lock:
         s=os.fstat(lock.fileno())
@@ -160,7 +172,7 @@ def main():
         old=installed_version()
         release=releases/version
         if os.path.lexists(release):
-            verify_existing(release,files)
+            verify_existing(release,files,old)
         else:
             with tempfile.TemporaryDirectory(prefix='.install-',dir=releases) as tmp:
                 staged=pathlib.Path(tmp)/'release'
