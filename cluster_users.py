@@ -266,6 +266,11 @@ def mutations(api,before,email,op,expected,target,verify):
     return verify(op,expected,target)
 
 
+def reset_counters(c,email):
+    return tuple(inv.integer(records[email].get('usedTraffic')) if email in records else None
+                 for records in (c['au'],c['bu']))
+
+
 def execute(master,worker,before,email,op,expected,target):
     reg.guard()
     precheck(before,email,op,expected,target)
@@ -279,11 +284,17 @@ def execute(master,worker,before,email,op,expected,target):
         daily.assert_available(reg.ROOT/before['master'][0]/'last-registration.json')
         for s in (before['master'],before['worker']):
             daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
-        require(baseline(capture(master,worker))==baseline(before),'确认后配置已变化。')
+        fresh=capture(master,worker)
+        require(baseline(fresh)==baseline(before),'确认后配置已变化。')
+        precheck(fresh,email,op,expected,target)
         api=daily.UserAPI(master)
         ma=daily.backup_file(api.backup(),folder)
         wb=daily.backup_file(daily.UserAPI(worker).backup(),folder)
-        require(baseline(capture(master,worker))==baseline(before),'备份期间配置已变化。')
+        fresh=capture(master,worker)
+        require(baseline(fresh)==baseline(before),'备份期间配置已变化。')
+        precheck(fresh,email,op,expected,target)
+        if op=='reset':
+            require(reset_counters(fresh,email)==reset_counters(before,email),'用户流量仍在变化，拒绝重置。')
         state={'phase':'pending','master':before['master'][0],'worker':before['worker'][0],
                'operation':op,'target_hash':hashlib.sha256(email.encode()).hexdigest(),
                'master_backup':str(ma),'worker_backup':str(wb),

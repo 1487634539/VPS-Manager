@@ -79,6 +79,15 @@ class ClusterTests(unittest.TestCase):
         with self.assertRaises(c.ClusterError):
             c.precheck(data,'x','delete',{},[])
 
+    def test_reset_counters_check_each_panel(self):
+        data={'au':{'x':{'usedTraffic':12}},'bu':{'x':{'usedTraffic':8}}}
+        self.assertEqual(c.reset_counters(data,'x'),(12,8))
+        data['bu']={}
+        self.assertEqual(c.reset_counters(data,'x'),(12,None))
+        data['au']['x']['usedTraffic']=-1
+        with self.assertRaises(c.inv.InventoryError):
+            c.reset_counters(data,'x')
+
     def test_reset_delete_write_once(self):
         for op,target in [('reset',[1]),('delete',[])]:
             api=Mock()

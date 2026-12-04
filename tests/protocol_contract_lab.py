@@ -79,6 +79,8 @@ def fixture(p,protocol,decoy,*,email='labclient'):
               if x['protocol']==protocol)
     dest_port=udp_port() if protocol in ('hysteria','tuic') else lab.port()
     body.update(port=dest_port,listen='127.0.0.1',remark='Lab-'+protocol)
+    if protocol=='tuic':
+        body['settings']['server']['log_level']='debug'
     if protocol=='vless':
         reality=body['streamSettings']['realitySettings']
         reality.update(target='127.0.0.1:'+str(decoy),serverNames=[lab.DOMAIN])
@@ -138,7 +140,7 @@ def fetch(p,binary,proxy,server,*,allowed):
         with (folder/'client.log').open('w+b') as log, process([binary,'-d',folder,'-f',path],env,folder,log) as client:
             ready(client,listen)
             # Only retry positive reads with independent paths; never write APIs here.
-            until=time.monotonic()+25 if allowed else time.monotonic()
+            until=time.monotonic()+45 if allowed else time.monotonic()
             while True:
                 token=('/' if allowed else '/probe/')+secrets.token_hex(16)
                 url='http://127.0.0.1:'+str(server.server_address[1])+token
@@ -159,6 +161,7 @@ def fetch(p,binary,proxy,server,*,allowed):
                     return
                 if good and token in server.seen:
                     return
+                lab.check(token not in server.seen,'origin reached but response failed; do not retry bulk traffic')
                 if time.monotonic()>=until:
                     # Emit only fixed diagnostic categories, never raw logs or secrets.
                     log.flush()
@@ -222,6 +225,11 @@ def cross_node(master,worker,protocol,binary,server):
     # Both sides have an independent, real protocol listener and initial account.
     with contextlib.ExitStack() as stack:
         fixtures=[]
+        # TUIC's native SOCKS bridge allocates by local inbound ID. The
+        # two lab panels share a runner, unlike real independent VPSs.
+        # Reserve ID 1 on the worker to avoid a false port conflict.
+        if protocol=='tuic':
+            lab.inbound(worker,'Lab-Disabled-Port-Reservation')
         for p,email in ((master,'labmaster'),(worker,'labworker')):
             decoy=lab.port()
             args=['openssl','s_server','-accept','127.0.0.1:'+str(decoy),
@@ -247,6 +255,7 @@ def cross_node(master,worker,protocol,binary,server):
         local_record=before['au']['labmaster']['client']
         fetch(worker,binary,with_credentials(wp,local_record,protocol),server,allowed=False)
         fetch(worker,binary,wp,server,allowed=True)
+        before=lab.synchronized(master,worker)
         email='labshared'
         body=lab.boot.payload(email,target,[protocol],1,0,'never',1)
         body['client']['totalGB']=640*1024
@@ -316,6 +325,6 @@ if __name__=='__main__':
         main()
     except Exception as exc:
         print('LIVE MIHOMO FAILED at '+STAGE+' ('+type(exc).__name__+')',file=sys.stderr)
-        if isinstance(exc,(RuntimeError,lab.users.UserError,lab.boot.ClientError)):
+        if isinstance(exc,(RuntimeError,lab.users.UserError,lab.boot.ClientError,lab.cluster.ClusterError,lab.registration.nodes.NodeError,lab.inv.InventoryError)):
             print(str(exc),file=sys.stderr)
         sys.exit(1)

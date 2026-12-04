@@ -72,6 +72,25 @@ class SubscriptionTests(unittest.TestCase):
     def expected(self):
         return {('trojan','node.example.com',8443):{'password':'test-only'}}
 
+    def test_reality_requires_mlkem_on_pinned_core(self):
+        rows={1:{'protocol':'vless','shareAddr':'node.example.com','port':443,
+                 'streamSettings':{'realitySettings':{'settings':{'publicKey':'key'},
+                                                     'shortIds':['abcd']}}}}
+        expected=s.expected_proxies(rows,{'uuid':'uuid'},[1])
+        want=expected[('vless','node.example.com',443)]
+        self.assertIs(want['reality-opts']['support-x25519mlkem768'],True)
+        proxy={'name':'node','type':'vless','server':'node.example.com','port':443,
+               **want}
+        s.verify_document({'proxies':[proxy]},expected,{})
+        for bad in (False,None):
+            reality=dict(proxy['reality-opts'])
+            if bad is None:
+                reality.pop('support-x25519mlkem768')
+            else:
+                reality['support-x25519mlkem768']=bad
+            with self.assertRaises(s.SubscriptionError):
+                s.verify_document({'proxies':[dict(proxy,**{'reality-opts':reality})]},expected,{})
+
     def test_valid_doc(self):
         s.verify_document(self.doc(),self.expected(),self.template())
 
