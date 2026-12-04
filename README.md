@@ -1,6 +1,6 @@
 # VPS-Manager
 
-中文 VPS 集中管理与自动化部署工具。当前为 **v0.4.0 开发预览版**，集中部署及多 VPS 管理开发预览；不是生产正式版。
+中文 VPS 集中管理与自动化部署工具。当前为 **v0.4.1 开发预览版**，集中部署及多 VPS 管理开发预览；不是生产正式版。
 
 ## 当前可以使用
 
@@ -59,7 +59,7 @@ vps-manager setup
 vps-manager backup
 ~~~
 
-预期：版本 0.4.0；九类一级菜单，所有原独立命令保留。安装不会主动运行部署或业务写入。
+预期：版本 0.4.1；九类一级菜单，所有原独立命令保留。安装不会主动运行部署或业务写入。
 
 ## 首次接入已有 VPS
 
@@ -85,6 +85,6 @@ DNS 新增和面板 API Token 通过隐藏输入读取，仅在进程内存中�
 
 ## 测试与授权
 
-运行 python3 -m unittest discover -s tests -v 和 bash -n install.sh。另有 GitHub-hosted 隔离测试工作流，使用固定 SHA256 的真实 3X-UI v3.12.0 双面板、临时 SQLite 与回环 TLS。新增 Trojan 实际流量、用户隔离及共享配额耗尽用例；通过情况以对应 commit 的 Actions 为准。未进行真实 VPS、Cloudflare、生产公网或多端客户端验收。
+运行 python3 -m unittest discover -s tests -v 和 bash -n install.sh。另有 GitHub-hosted 隔离测试工作流，使用固定 SHA256 的真实 3X-UI v3.12.0 双面板、临时 SQLite 与回环 TLS。Trojan 实际流量、用户隔离及共享配额耗尽用例已在 [556759b 的隔离测试](https://github.com/1487634539/VPS-Manager/actions/runs/47288010172) 通过；仅代表该回环测试环境及 Trojan 协议，不代表生产验收。未进行真实 VPS、Cloudflare、生产公网或多端客户端验收。
 
 开源许可证由仓库所有者选择后补充；在决定前不要将本项目宣称为已经采用某一开源许可证。上游组件保留各自许可证。
