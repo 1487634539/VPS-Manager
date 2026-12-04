@@ -19,9 +19,10 @@ GUID='fixture-panel-identity'
 
 def make_db(path,guid=GUID):
     with contextlib.closing(sqlite3.connect(path)) as db:
-        db.executescript('CREATE TABLE clients(id INTEGER PRIMARY KEY); CREATE TABLE inbounds(id INTEGER PRIMARY KEY); CREATE TABLE nodes(id INTEGER PRIMARY KEY); CREATE TABLE settings(key TEXT,value TEXT); CREATE TABLE api_tokens(id INTEGER PRIMARY KEY,token TEXT);')
+        db.executescript('CREATE TABLE clients(id INTEGER PRIMARY KEY); CREATE TABLE inbounds(id INTEGER PRIMARY KEY); CREATE TABLE nodes(id INTEGER PRIMARY KEY); CREATE TABLE settings(key TEXT,value TEXT); CREATE TABLE api_tokens(id INTEGER PRIMARY KEY,token TEXT); CREATE TABLE users(id INTEGER PRIMARY KEY,password TEXT);')
         db.execute('INSERT INTO settings VALUES (?,?)',('panelGuid',guid))
         db.execute('INSERT INTO api_tokens VALUES (?,?)',(1,'secret-hash'))
+        db.execute('INSERT INTO users VALUES (?,?)',(1,'admin-hash'))
         db.commit()
     path.chmod(0o600)
     return path
@@ -159,6 +160,12 @@ class Backup(unittest.TestCase):
         self.assertEqual(r.checkpoint_stopped(self.src),b.db_info(self.src))
         self.assertFalse(r.sidecars(self.src))
         self.assertEqual(r.database_guard(self.src)['users'],1)
+
+    def test_restore_preserves_admin_credentials(self):
+        a=r.database_guard(self.src)
+        with contextlib.closing(sqlite3.connect(self.src)) as db:
+            db.execute("UPDATE users SET password='different'");db.commit()
+        self.assertFalse(r.compatible(a,r.database_guard(self.src)))
 
     def test_restore_schema_and_token_guards(self):
         a=r.database_guard(self.src)

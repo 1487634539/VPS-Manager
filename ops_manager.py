@@ -81,7 +81,9 @@ def config_paths():
         files.extend(p for p in root.iterdir() if p not in (cert.ROOT,ROOT))
     if ROOT.is_dir() and not ROOT.is_symlink():
         files.extend(p for p in ROOT.iterdir() if p.name!='panel-packages' and not p.name.endswith('.lock') and p.name!='lock')
-    files.extend([cert.CONFIG,cert.CREDS,UNITDIR/(NAME+'.timer'),UNITDIR/(NAME+'.service')])
+    files.extend([cert.CONFIG,cert.CREDS,UNITDIR/(NAME+'.timer'),UNITDIR/(NAME+'.service'),
+                  pathlib.Path('/etc/default/x-ui'),pathlib.Path('/etc/x-ui/node_token_key.json'),
+                  pathlib.Path('/etc/letsencrypt')])
     return files
 
 def backup_once(keep):

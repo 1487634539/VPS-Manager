@@ -46,16 +46,17 @@ def database_guard(path):
         settings=db.execute('SELECT key,value FROM settings ORDER BY key,value').fetchall()
         schema=db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
         tokens=db.execute('SELECT * FROM api_tokens ORDER BY id').fetchall() if 'api_tokens' in names else []
+        administrators=db.execute('SELECT * FROM users ORDER BY id').fetchall() if 'users' in names else []
         def digest_rows(rows):
             import hashlib
             return hashlib.sha256(repr(rows).encode()).hexdigest()
         return {'guid':guid,'settings':digest_rows(settings),'schema':digest_rows(schema),
-                'tokens':digest_rows(tokens),
+                'tokens':digest_rows(tokens),'administrators':digest_rows(administrators),
                 'users':db.execute('SELECT count(*) FROM clients').fetchone()[0],
                 'inbounds':db.execute('SELECT count(*) FROM inbounds').fetchone()[0]}
 
 def compatible(a,b):
-    return all(a[k]==b[k] for k in ('guid','settings','schema','tokens'))
+    return all(a[k]==b[k] for k in ('guid','settings','schema','tokens','administrators'))
 
 def sidecars(path):
     return [pathlib.Path(str(path)+x) for x in ('-wal','-shm','-journal') if os.path.lexists(str(path)+x)]
@@ -162,7 +163,7 @@ def environment():
     pid=int(cert.ok(['systemctl','show','-p','MainPID','--value','x-ui.service']))
     require(pid>1 and pathlib.Path('/proc/'+str(pid)+'/exe').resolve()==panel.MAIN/'x-ui','面板进程路径不同。')
     env=pathlib.Path('/proc/'+str(pid)+'/environ').read_bytes().split(b'\0')
-    require(not any(v.startswith((b'XUI_DB_',b'XUI_BIN_',b'XUI_LOG_')) for v in env),'面板环境存在路径覆盖。')
+    require(not any(v.startswith((b'XUI_DB_',b'XUI_BIN_',b'XUI_LOG_',b'NODE_TOKEN_')) for v in env),'面板环境存在路径覆盖。')
     return api
 
 def stopped():

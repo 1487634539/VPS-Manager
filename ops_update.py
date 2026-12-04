@@ -159,6 +159,23 @@ def pinned_versions(unitdir=pathlib.Path('/etc/systemd/system')):
             release_files(script.parent)
             require(script.is_file(),'旧防火墙程序缺失。')
             continue
+        if p.name in ('vps-manager-public-subscription.socket','vps-manager-public-subscription.service'):
+            import public_entry as public
+            from managed_panel import unit_exact
+            if os.path.lexists(public.STATE):
+                record=boot.private_json(public.STATE)
+                if record.get('phase')=='disabled':
+                    original=public.units(record['ip'],record['script'])
+                    require(record['units_hash']==boot.digest(original) and raw==original[p.name],
+                            '已停用原生订阅单元与记录不同。')
+                    unit_exact(p,raw)
+                    require(cert.call(['systemctl','is-enabled',public.NAME+'.socket'])[1]=='disabled'
+                            and all(cert.call(['systemctl','is-active',public.NAME+s])[1] in ('inactive','failed') for s in ('.socket','.service')),
+                            '原生订阅未完整停用。')
+                    script=pathlib.Path(record['script'])
+                    require(script.parent.parent==RELEASES and script.is_file(),'原停用入口版本缺失。')
+                    release_files(script.parent)
+                    continue
         versions.update(found)
     return versions
 
