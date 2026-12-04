@@ -33,15 +33,17 @@ def require(ok,message):
         raise ClusterError(message)
 
 
-def node_view(master,worker_guid,*,lab=False):
+def node_view(master,worker_guid,*,lab=False,paused=False):
     rows=inv.rows(master.get('nodes/list'))
     require(len(rows)==1,'本版仅支持一个直接从面板，无级联。')
     n=rows[0]
-    require(n.get('transitive',False) is False and n.get('enable') is True
-            and n.get('status')=='online' and n.get('configDirty') is False,
-            '从面板未在线或配置待同步。')
-    age=inv.integer(n.get('heartbeatAgeMillis'))
-    require(age<=30000,'从面板心跳超过30秒。')
+    require(n.get('transitive',False) is False and n.get('enable') is (not paused),
+            '从面板同步启用状态与计划不符。')
+    if not paused:
+        require(n.get('status')=='online' and n.get('configDirty') is False,
+                '从面板未在线或配置待同步。')
+        age=inv.integer(n.get('heartbeatAgeMillis'))
+        require(age<=30000,'从面板心跳超过30秒。')
     require(n.get('scheme')=='https' and
             ((n.get('tlsVerifyMode')=='verify' and n.get('allowPrivateAddress') is False)
              or (lab and n.get('tlsVerifyMode')=='pin' and n.get('allowPrivateAddress') is True)),
@@ -81,11 +83,11 @@ def mapping_for(a,b,ident,tags):
     return mapping
 
 
-def capture(master,worker,*,lab=False):
+def capture(master,worker,*,lab=False,paused=False):
     a=reg.snap(master,remote=True)
     b=reg.snap(worker)
     require(a[0]!=b[0],'同一面板不能作为主从。')
-    ident,tags=node_view(master,b[0],lab=lab)
+    ident,tags=node_view(master,b[0],lab=lab,paused=paused)
     mapping=mapping_for(a,b,ident,tags)
     au=reg.validated_users(master,a)
     bu=reg.validated_users(worker,b,allow_unattached=True)
@@ -132,7 +134,7 @@ def capture(master,worker,*,lab=False):
                 if value:
                     require(value not in owner or owner[value]==email,'跨面板认证或订阅标识冲突。')
                     owner[value]=email
-    require(node_view(master,b[0],lab=lab)==(ident,tags),'读取期间节点范围变化。')
+    require(node_view(master,b[0],lab=lab,paused=paused)==(ident,tags),'读取期间节点范围变化。')
     return {'master':a,'worker':b,'au':au,'bu':bu,'mapping':mapping,'node':ident,'tags':tags}
 
 
@@ -234,6 +236,7 @@ def execute(master,worker,before,email,op,expected,target):
         cert.private_dir(folder)
         journal=folder/'last-operation.json'
         daily.assert_available(journal)
+        daily.assert_available(folder/'sync-control.json')
         daily.assert_available(reg.ROOT/before['master'][0]/'last-registration.json')
         for s in (before['master'],before['worker']):
             daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
@@ -257,6 +260,80 @@ def execute(master,worker,before,email,op,expected,target):
             raise
     print('[通过] 主面板及真实从面板的账号策略和入站关联回读一致。')
     return after
+
+
+def sync_mutation(master,worker,before,*,pause,lab=False,attempts=60):
+    """One fixed write to the master, then read-only exact configuration checks."""
+    ident=inv.integer(before['node'],1)
+    daily.decode(daily.response(master,'POST','nodes/setEnable/'+str(ident),{'enable':not pause}))
+    for attempt in range(attempts):
+        try:
+            after=capture(master,worker,lab=lab,paused=pause)
+        except (ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+            if attempt+1==attempts:
+                raise
+            time.sleep(1)
+            continue
+        require(baseline(after)==baseline(before),'暂停/恢复后用户、入站或映射发生变化。')
+        return after
+    raise ClusterError('节点状态未确认。')
+
+
+def sync_control_execute(master,worker,before,*,pause):
+    reg.guard()
+    with drafts.lock():
+        cert.private_dir(ROOT)
+        folder=ROOT/before['master'][0]
+        cert.private_dir(folder)
+        journal=folder/'sync-control.json'
+        daily.assert_available(folder/'last-operation.json')
+        daily.assert_available(reg.ROOT/before['master'][0]/'last-registration.json')
+        for s in (before['master'],before['worker']):
+            daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
+        digest=baseline(before)
+        if pause:
+            daily.assert_available(journal)
+        else:
+            require(os.path.lexists(journal),'没有本工具确认的暂停记录，拒绝自动恢复。')
+            prev=boot.private_json(journal)
+            require(prev.get('phase')=='paused' and prev.get('plan_hash')==digest
+                    and prev.get('master')==before['master'][0] and prev.get('worker')==before['worker'][0]
+                    and prev.get('node_id')==before['node'],'暂停记录不匹配或配置已变化，需人工检查。')
+        require(baseline(capture(master,worker,paused=not pause))==digest,'确认后配置变化。')
+        ma=daily.backup_file(daily.UserAPI(master).backup(),folder)
+        wb=daily.backup_file(daily.UserAPI(worker).backup(),folder)
+        require(baseline(capture(master,worker,paused=not pause))==digest,'备份期间配置变化。')
+        state={'phase':'pending','operation':'pause' if pause else 'resume',
+               'master':before['master'][0],'worker':before['worker'][0],
+               'node_id':before['node'],'plan_hash':digest,
+               'master_backup':str(ma),'worker_backup':str(wb)}
+        boot.save_to(journal,state,initial=not os.path.lexists(journal))
+        try:
+            sync_mutation(master,worker,before,pause=pause)
+            state['phase']='paused' if pause else 'verified'
+            boot.save_to(journal,state)
+        except BaseException:
+            print('[中止] 同步状态可能已变化；保留 pending，禁止自动重试。')
+            raise
+    print('[通过] 主从同步已'+('暂停；从节点已有代理服务可能继续运行。' if pause else '恢复；配置回读一致。'))
+
+
+def node_sync_control():
+    print('【主从同步暂停/恢复】仅独立可重装测试面板；不停止从节点代理服务。')
+    pair=select_pair()
+    if pair is None:
+        return
+    master,worker=pair
+    rows=inv.rows(master.get('nodes/list'))
+    require(len(rows)==1 and type(rows[0].get('enable')) is bool,'仅支持一个直接从节点。')
+    pause=rows[0]['enable']
+    before=capture(master,worker,paused=not pause)
+    reg.guard()
+    print('操作：'+('暂停同步' if pause else '恢复同步')+'；节点 ID：'+str(before['node']))
+    print('暂停期间无法保证全局配额/权限实时同步；从节点代理连接可能继续。')
+    print('仅恢复本工具暂停且配置未变的节点；双方备份，禁止并行编辑。')
+    if input('确认执行？[YES]：').strip()=='YES':
+        sync_control_execute(master,worker,before,pause=pause)
 
 
 def authorization_groups(c):

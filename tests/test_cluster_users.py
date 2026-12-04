@@ -15,6 +15,27 @@ class ClusterTests(unittest.TestCase):
         self.assertEqual(c.quota_report(data,'x')['master_reported_remaining_bytes'],30)
         self.assertFalse(c.quota_report(data,'x')['global_enforcement_verified'])
 
+    def test_sync_write_once_and_verify(self):
+        master=Mock()
+        worker=Mock()
+        before={'node':3}
+        with patch.object(c.daily,'response',return_value=b'{"success":true}') as response, \
+             patch.object(c,'capture',side_effect=[c.ClusterError('pending'),before]) as capture, \
+             patch.object(c,'baseline',return_value='same'),patch.object(c.time,'sleep'):
+            self.assertIs(c.sync_mutation(master,worker,before,pause=True,attempts=2),before)
+            response.assert_called_once_with(master,'POST','nodes/setEnable/3',{'enable':False})
+            self.assertEqual(capture.call_count,2)
+            capture.assert_called_with(master,worker,lab=False,paused=True)
+
+    def test_sync_reject_changed_config(self):
+        before={'node':3}
+        with patch.object(c.daily,'response',return_value=b'{"success":true}') as response, \
+             patch.object(c,'capture',return_value={'node':3}), \
+             patch.object(c,'baseline',side_effect=['changed','before']):
+            with self.assertRaises(c.ClusterError):
+                c.sync_mutation(Mock(),Mock(),before,pause=False)
+            self.assertEqual(response.call_count,1)
+
     def test_batch_authorization_exact_enabled_scope(self):
         cdata={'master':('a',{1:{'enable':True,'protocol':'trojan'},
                              2:{'enable':True,'protocol':'vless'},

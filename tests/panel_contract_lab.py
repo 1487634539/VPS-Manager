@@ -389,9 +389,8 @@ def lifecycle(master,worker,local,one,selected,server):
 
     STAGE='real pause and resume node sync'
     ident=after['node']
-    master.request('nodes/setEnable/'+str(ident),{'enable':False})
-    check(next(r for r in master.api.get('nodes/list') if r['id']==ident)['enable'] is False,
-          'node disable readback mismatch')
+    paused=cluster.sync_mutation(master.api,worker.api,after,pause=True,lab=True)
+    check(cluster.baseline(paused)==cluster.baseline(after),'pause altered config')
     # Node management suspension is not proxy service suspension.
     trojan(worker,one,control,server,allowed=True)
     try:
@@ -400,15 +399,7 @@ def lifecycle(master,worker,local,one,selected,server):
         pass
     else:
         raise RuntimeError('cluster write guard accepted disabled node')
-    master.request('nodes/setEnable/'+str(ident),{'enable':True})
-    for _ in range(60):
-        try:
-            resumed=cluster.capture(master.api,worker.api,lab=True)
-            break
-        except (cluster.ClusterError,registration.nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
-            time.sleep(1)
-    else:
-        raise RuntimeError('node did not resume')
+    resumed=cluster.sync_mutation(master.api,worker.api,paused,pause=False,lab=True)
     check(cluster.baseline(resumed)==cluster.baseline(after),'resume altered config')
     trojan(master,local,pw,server,allowed=True)
     trojan(worker,one,pw,server,allowed=True)
