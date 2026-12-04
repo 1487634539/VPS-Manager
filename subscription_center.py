@@ -57,10 +57,13 @@ def save_config(cfg):
     center.validate(cfg)
     boot.save_to(CONFIG,cfg,initial=not os.path.lexists(CONFIG))
 
-def unit_text(folder):
+def unit_text(folder,*,script=None):
     folder=pathlib.Path(folder)
+    script=SCRIPT if script is None else pathlib.Path(script)
+    server=script.with_name('online_subscription.py')
+    require(script.name=='subscription_center.py','订阅管理服务脚本路径异常。')
     # Paths come from the fixed certificate directory list and installed version.
-    for p in (folder,CONFIG,SCRIPT,SERVER):
+    for p in (folder,CONFIG,script,server):
         require(p.is_absolute() and not any(c.isspace() or c in '%"\\' for c in str(p)),'服务路径异常。')
     return {NAME+'.service':f"""[Unit]
 Description=VPS-Manager private subscription HTTPS service
@@ -72,7 +75,7 @@ DynamicUser=yes
 LoadCredential=center.json:{CONFIG}
 LoadCredential=fullchain.pem:{folder/'fullchain.pem'}
 LoadCredential=privkey.pem:{folder/'privkey.pem'}
-ExecStart=/usr/bin/python3 -B {SERVER}
+ExecStart=/usr/bin/python3 -B {server}
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -98,7 +101,7 @@ WantedBy=multi-user.target
 Description=VPS-Manager subscription certificate check
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -B {SCRIPT} renew-check
+ExecStart=/usr/bin/python3 -B {script} renew-check
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes

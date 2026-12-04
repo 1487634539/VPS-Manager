@@ -2,9 +2,10 @@ name: Isolated deployment contract
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/v0.7.0]
+    branches: [main, dev/v0.7.0, dev/v0.8.0]
     paths:
       - 'VERSION'
+      - 'managed_fleet.py'
       - 'deploy_wizard.py'
       - 'cluster_transition.py'
       - 'public_entry.py'

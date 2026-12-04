@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.7.0 — development preview."""
+"""VPS-Manager v0.8.0 — development preview."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
@@ -27,10 +27,11 @@ from node_registration import register_additional
 from online_subscription import CenterError
 import subscription_center as center
 import cluster_transition as transition
+import managed_fleet as fleet
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
@@ -225,7 +226,7 @@ def subscription_center_audit():
     if not center.audit():
         raise CenterError('订阅中心只读诊断存在未通过的检查项。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'cluster-join':transition.join,'cluster-join-status':transition.status,'cluster-join-recover':transition.recover,'cluster-worker-activate':transition.activate_worker,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'cluster-join':transition.join,'cluster-join-status':transition.status,'fleet-audit':fleet.audit,'fleet-upgrade':fleet.upgrade,'fleet-recover':fleet.recover,'fleet-endpoint':lambda:fleet.change_worker('endpoint'),'fleet-endpoint-prepare':fleet.endpoint_prepare,'fleet-endpoint-commit':fleet.endpoint_commit,'fleet-endpoint-cancel':lambda:fleet.endpoint_commit(cancel=True),'fleet-scope':lambda:fleet.change_worker('scope'),'fleet-drain':lambda:fleet.change_worker('drain'),'fleet-migrate-access':fleet.migrate_access,'fleet-menu':lambda:manager_menu.show_fleet(run),'cluster-join-recover':transition.recover,'cluster-worker-activate':transition.activate_worker,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
 def run(action):
     try: ACTIONS[action]()
     except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,DeployError,InventoryError,NodeError,CatalogError,UserError,RegistryError,ManagedError,ClusterError,CenterError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):

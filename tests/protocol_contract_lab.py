@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import gzip
+import sqlite3
 import http.client
 import json
 import os
@@ -138,9 +139,9 @@ def exact_read(sock,n):
     return bytes(result)
 
 
-def single_request(listen,server,token,expected):
+def single_request(listen,server,token,expected,*,timeout=8):
     # SOCKS5, exactly one HTTP request per attempt; no hidden HTTP proxy retry.
-    with socket.create_connection(('127.0.0.1',listen),timeout=8) as sock:
+    with socket.create_connection(('127.0.0.1',listen),timeout=timeout) as sock:
         sock.sendall(b'\x05\x01\x00')
         lab.check(exact_read(sock,2)==b'\x05\x00','local SOCKS negotiation failed')
         sock.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('127.0.0.1')+struct.pack('!H',server.server_address[1]))
@@ -165,6 +166,58 @@ def single_request(listen,server,token,expected):
             response.close()
 
 
+def wire_evidence(server,paths):
+    with server.seen_lock:
+        counts=[server.requests.get(t,0) for t in paths]
+        wire=[server.wire.get(t) for t in paths]
+    return {'attempts':len(paths),'origin_requests':sum(counts),
+            'completed_records':sum(v is not None for v in wire),
+            'http_header':sum(v[0] for v in wire if v is not None),
+            'http_body':sum(v[1] for v in wire if v is not None),
+            'http_upload':sum(len(('GET '+t+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())*n
+                              for t,n in zip(paths,counts))}
+
+
+def one_bulk_tuic(listen,server):
+    """Only readiness probes may repeat. Never replay a measured bulk request."""
+    probes=[]
+    deadline=time.monotonic()+45
+    while True:
+        path='/probe/'+secrets.token_hex(16)
+        probes.append(path)
+        try:
+            good=single_request(listen,server,path,b'probe',timeout=8)
+        except (OSError,http.client.HTTPException):
+            good=False
+        if good:
+            break
+        if time.monotonic()>=deadline or len(probes)>=12:
+            print('LAB TUIC readiness evidence '+json.dumps(wire_evidence(server,probes),sort_keys=True),flush=True)
+            raise RuntimeError('TUIC authenticated readiness did not succeed')
+        time.sleep(1)
+    # The authenticated probe has exactly five body bytes. Use the same real
+    # Mihomo process and credential, but a fresh connection for the bulk test.
+    # No retry even if a bulk connection fails before the origin is observed.
+    token='/'+secrets.token_hex(16)
+    try:
+        good=single_request(listen,server,token,lab.PAYLOAD,timeout=30)
+    except (OSError,http.client.HTTPException):
+        good=False
+    for _ in range(200):
+        bulk=wire_evidence(server,[token])
+        if bulk['completed_records']:
+            break
+        time.sleep(.01)
+    probe=wire_evidence(server,probes)
+    print('LAB TUIC readiness evidence '+json.dumps(probe,sort_keys=True),flush=True)
+    print('LAB TUIC single bulk evidence '+json.dumps(bulk,sort_keys=True),flush=True)
+    lab.check(good and bulk['origin_requests']==1 and bulk['completed_records']==1
+              and bulk['http_body']==len(lab.PAYLOAD),'TUIC single bulk request incomplete or duplicated; no replay')
+    lab.check(probe['origin_requests']<=len(probes) and probe['http_body']<=5*len(probes),
+              'TUIC readiness probe unexpectedly duplicated')
+    return dict(bulk,readiness=probe)
+
+
 def fetch(p,binary,proxy,server,*,allowed):
     """A real client process; only request the ephemeral HTTP origin."""
     with tempfile.TemporaryDirectory(dir=p.folder) as tmp:
@@ -178,10 +231,14 @@ def fetch(p,binary,proxy,server,*,allowed):
         env=dict(p.env,DISABLE_EMBED_CA='true',SSL_CERT_FILE=str(p.folder/'fullchain.pem'))
         with (folder/'client.log').open('w+b') as log, process([binary,'-d',folder,'-f',path],env,folder,log) as client:
             ready(client,listen)
+            if allowed and proxy['type']=='tuic':
+                return one_bulk_tuic(listen,server)
             # Only retry positive reads with independent paths; never write APIs here.
             until=time.monotonic()+45 if allowed else time.monotonic()
+            attempts=[]
             while True:
                 token=('/' if allowed else '/probe/')+secrets.token_hex(16)
+                attempts.append(token)
                 good=False
                 try:
                     good=single_request(listen,server,token,lab.PAYLOAD if allowed else b'probe')
@@ -193,7 +250,23 @@ def fetch(p,binary,proxy,server,*,allowed):
                     return
                 if good and token in server.seen:
                     lab.check(server.requests.get(token)==1,'origin received duplicate request')
-                    return
+                    # Capture independent origin wire evidence; no payload, path,
+                    # account or credential enters stdout. The response may be
+                    # read by the client before the origin thread records its write.
+                    for _ in range(100):
+                        with server.seen_lock:
+                            wire=server.wire.get(token)
+                            counts=[server.requests.get(t,0) for t in attempts]
+                        if wire is not None:
+                            break
+                        time.sleep(.01)
+                    if wire is None or wire[1]!=len(lab.PAYLOAD) or sum(counts)!=1:
+                        print('LAB origin failed evidence '+json.dumps(wire_evidence(server,attempts),sort_keys=True),flush=True)
+                    lab.check(wire is not None and wire[1]==len(lab.PAYLOAD) and sum(counts)==1,
+                              'origin wire evidence incomplete or duplicate request')
+                    request_bytes=len(('GET '+token+' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n').encode())
+                    return {'attempts':len(attempts),'origin_requests':sum(counts),
+                            'http_upload':request_bytes,'http_header':wire[0],'http_body':wire[1]}
                 lab.check(token not in server.seen,'origin reached but response failed; do not retry bulk traffic')
                 if time.monotonic()>=until:
                     # Emit only fixed diagnostic categories, never raw logs or secrets.
@@ -209,6 +282,24 @@ def fetch(p,binary,proxy,server,*,allowed):
                     print('Panel diagnostic categories: '+','.join(x for x in patterns if x in paneldata),flush=True)
                     raise RuntimeError('authorized Mihomo request did not reach origin')
                 time.sleep(1)
+
+
+def accounting_diagnostic(master,worker,email):
+    # Read-only SQLite diagnostics on disposable lab DBs. No identifiers,
+    # tokens, settings, user records or secret values are printed.
+    for label,p in (('master',master),('worker',worker)):
+        try:
+            with contextlib.closing(sqlite3.connect((p.db/'x-ui.db').as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+                for table in ('client_traffics','node_client_traffics','tuic_traffic_receipts','xray_traffic_receipts'):
+                    cols={r[1] for r in db.execute('PRAGMA table_info('+table+')')}
+                    fields=[k for k in ('inbound_id','node_id','up','down','all_time') if k in cols]
+                    if 'email' in cols and fields:
+                        rows=db.execute('SELECT '+','.join(fields)+' FROM '+table+' WHERE email=?',(email,)).fetchall()
+                        print('LAB accounting rows '+label+' '+table+' '+str(fields)+' '+str(rows),flush=True)
+                    elif cols:
+                        print('LAB accounting table '+label+' '+table+' count='+str(db.execute('SELECT count(*) FROM '+table).fetchone()[0]),flush=True)
+        except (OSError,sqlite3.Error):
+            print('LAB accounting database read unavailable '+label,flush=True)
 
 
 def exercise(p,protocol,binary,server):
@@ -303,16 +394,29 @@ def cross_node(master,worker,protocol,binary,server):
         w=with_credentials(wp,record,protocol)
         STAGE='cross-node shared traffic accumulation'
         lab.check(lab.usage(master,email)==0 and lab.usage(worker,email)==0,'fresh shared user counters nonzero')
-        fetch(master,binary,m,server,allowed=True)
+        trace=fetch(master,binary,m,server,allowed=True)
+        print('LAB origin wire step 1 '+json.dumps(trace,sort_keys=True),flush=True)
         size=len(lab.PAYLOAD)
         first=lab.await_usage(master,email,size)
         print('LAB measured bytes step 1: master='+str(first)+' worker='+str(lab.usage(worker,email))+' payload='+str(1*size),flush=True)
+        if first>=size+16*1024:
+            accounting_diagnostic(master,worker,email)
+            # Observe the native per-inbound and per-client breakdown without
+            # changing traffic, retrying the bulk request or loosening limits.
+            for label,p in (('master',master),('worker',worker)):
+                d=p.user.read('detail',email)
+                print('LAB accounting diagnostic '+label+' used='+str(d.get('usedTraffic'))+' links='+str(lab.users.links(d)),flush=True)
+                for row in p.api.get('inbounds/options'):
+                    full=lab.registration.snap(p.api,remote=(p is master))[1][row['id']]
+                    print('LAB inbound '+label+' id='+str(row['id'])+' remote='+str(bool(full.get('nodeId')))+' up='+str(full.get('up'))+' down='+str(full.get('down')),flush=True)
         lab.check(first<size+16*1024,'local count exceeded expected traffic')
-        fetch(worker,binary,w,server,allowed=True)
+        trace=fetch(worker,binary,w,server,allowed=True)
+        print('LAB origin wire step 2 '+json.dumps(trace,sort_keys=True),flush=True)
         second=lab.await_usage(master,email,2*size)
         print('LAB measured bytes step 2: master='+str(second)+' worker='+str(lab.usage(worker,email))+' payload='+str(2*size),flush=True)
         lab.check(second<2*size+32*1024,'cross-node count exceeded expected traffic')
-        fetch(worker,binary,w,server,allowed=True)
+        trace=fetch(worker,binary,w,server,allowed=True)
+        print('LAB origin wire step 3 '+json.dumps(trace,sort_keys=True),flush=True)
         third=lab.await_usage(master,email,3*size)
         print('LAB measured bytes step 3: master='+str(third)+' worker='+str(lab.usage(worker,email))+' payload='+str(3*size),flush=True)
         lab.check(third<3*size+48*1024,'combined count exceeded expected traffic')

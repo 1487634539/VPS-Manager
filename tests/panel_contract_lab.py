@@ -206,11 +206,24 @@ class Origin(http.server.BaseHTTPRequestHandler):
         payload=b'probe' if self.path.startswith('/probe/') else PAYLOAD
         self.send_response(200)
         self.send_header('Content-Length',str(len(payload)))
+        # Independent origin-side accounting. Header bytes are counted before
+        # BaseHTTPRequestHandler appends the terminating CRLF and flushes.
+        header_bytes=sum(map(len,self._headers_buffer))+2
         self.end_headers()
+        # Count bytes accepted by the origin socket, including partial writes.
+        # A socket send is not proof that the client consumed those bytes.
+        sent=0
         try:
-            self.wfile.write(payload)
+            while sent<len(payload):
+                n=self.connection.send(memoryview(payload)[sent:])
+                if n<=0:
+                    break
+                sent+=n
         except (BrokenPipeError,ConnectionResetError):
             pass
+        finally:
+            with self.server.seen_lock:
+                self.server.wire[self.path]=(header_bytes,sent)
 
     def log_message(self,*args):
         pass
@@ -222,6 +235,7 @@ def origin():
         server.seen=set()
         server.seen_lock=threading.Lock()
         server.requests={}
+        server.wire={}
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
@@ -244,7 +258,19 @@ def trojan(p,inbound_id,password,server,*,allowed):
     success=False
     expected=PAYLOAD if allowed else b'probe'
     # TLS verification failure is not evidence of authorization denial.
-    with socket.create_connection(('127.0.0.1',row['port']),timeout=5) as raw:
+    # Xray may briefly reopen an enabled listener during a confirmed config
+    # update. Refusal is neither successful authorization nor denial evidence.
+    # Retry only before any TLS or application bytes were sent.
+    deadline=time.monotonic()+15
+    while True:
+        try:
+            raw=socket.create_connection(('127.0.0.1',row['port']),timeout=5)
+            break
+        except ConnectionRefusedError:
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(0.25)
+    with raw:
         with context.wrap_socket(raw,server_hostname=DOMAIN) as tls:
             try:
                 tls.sendall(frame)
