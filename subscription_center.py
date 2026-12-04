@@ -326,6 +326,9 @@ def change_account(email,op):
             # or this service was stopped. Never restart a stopped center.
             ensure_units(folder_for(cfg,state))
         else:
+            from cluster_transition import present, topology
+            if present():
+                topology()
             verify_phase(cfg,state)
         restart=state['phase']=='verified' and is_active()
         if op=='revoke':
@@ -368,6 +371,9 @@ def reconfigure():
             return
         require(panels[0]['guid']==old['panels'][0]['guid'],'不自动改变主面板身份。')
         new=center.validate(dict(old,panels=panels))
+        from cluster_transition import present
+        require(not present() or new['panels']==old['panels'],
+                '本机主从受管迁移已固定连接；当前版本不允许独立改变面板列表、地区或 Token。')
         c=center.capture(new)
         for email,entry in new['accounts'].items():
             # A deleted/recreated account does not silently acquire an old URL.
@@ -405,6 +411,7 @@ def stop():
             return
         state['phase']='pending'
         save_state(state)
+        public.stop_center_proxy()
         call('disable','--now',RENEW+'.timer')
         call('disable','--now',NAME+'.service')
         require(not is_active(),'服务仍运行。')
@@ -414,6 +421,9 @@ def stop():
 
 def resume():
     with locked():
+        from cluster_transition import present, topology
+        if present():
+            topology()
         cfg=load()
         state=state_for(cfg)
         folder=folder_for(cfg,state)
@@ -425,6 +435,16 @@ def resume():
         center.capture(cfg)
         check_bind(cfg)
         activate(cfg,state)
+        try:
+            public.resume_center_proxy()
+        except BaseException:
+            state['phase']='pending'
+            save_state(state)
+            with contextlib.suppress(Exception):
+                call('disable','--now',RENEW+'.timer')
+            with contextlib.suppress(Exception):
+                stop_service()
+            raise
 
 def renew_check():
     with locked():
@@ -508,6 +528,8 @@ def audit():
             running=False
         if state['phase']=='verified' and running:
             check('本机 HTTPS 与无效 Token 拒绝',lambda:tls_probe(cfg,attempts=1))
+            if os.path.lexists(public.CENTER_PROXY_STATE):
+                check('公网 TLS 反代单元与监听',lambda:public.center_proxy_runtime(public.center_proxy_deploy_plan()))
         else:
             checks.append(('本机 HTTPS 与无效 Token 拒绝','跳过','订阅中心未运行'))
         check('真实主从拓扑与账号授权',upstream)

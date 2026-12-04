@@ -2,8 +2,9 @@ name: Isolated three-panel fleet contract
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev/core-lifecycle]
+    branches: [main, dev/core-lifecycle, dev/v0.7.0]
     paths:
+      - 'VERSION'
       - 'tests/fleet_contract_lab.py'
       - 'tests/network_contract_lab.py'
       - 'tests/panel_contract_lab.py'

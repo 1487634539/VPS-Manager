@@ -51,7 +51,7 @@ class AuditTests(unittest.TestCase):
         prints=[]
         safe_dir=SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=0)
         with patch.object(admin,'locked',return_value=contextlib.nullcontext()),\
-             patch.object(admin.os.path,'lexists',return_value=True),\
+             patch.object(admin.os.path,'lexists',side_effect=lambda path:path!=admin.public.CENTER_PROXY_STATE),\
              patch.object(admin,'load',return_value=cfg),\
              patch.object(admin,'state_for',return_value=state),\
              patch.object(admin,'folder_for',return_value=folder),\

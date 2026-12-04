@@ -2,16 +2,16 @@
 GROUPS=(
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
-  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),
+  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
-  ('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
+  ('本机新主机首次接入从机（测试）','cluster-join'),('主从迁移状态','cluster-join-status'),('核验并恢复首次主从迁移','cluster-join-recover'),('主从连接、规划及测试接入','node-plan'),('已关联节点状态','node-status'),('添加额外从节点（测试）','node-add-worker'),('修改节点名称（测试）','node-rename'),('扩大同步范围（测试）','node-expand-scope'),('移除空节点（测试）','node-remove-empty'),('退役无用户空闲节点（测试）','node-decommission'),('暂停/恢复主从同步（测试）','node-sync-control'),
   ('主从接入指引','node-guide'),('管理面板访问','panel-access'))),
  ('代理节点管理',(
   ('多服务器统一入站目录','inbound-catalog'),
   ('四协议入站准备（新测试机）','inbound-drafts'),
-  ('初始用户入站启用（新测试机）','inbound-activate'))),
+  ('初始用户入站启用（新测试机）','inbound-activate'),('受管从机空白入站启用及发布（测试）','cluster-worker-activate'))),
  ('用户管理',(
   ('日常用户管理（含本机多用户迁移）','users'),
   ('主从集中用户及统一订阅（测试）','cluster-users'),

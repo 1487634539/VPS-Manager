@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPS-Manager v0.6.0 — development preview."""
+"""VPS-Manager v0.7.0 — development preview."""
 import argparse, datetime, getpass, ipaddress, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, urllib.request, urllib.parse, urllib.error
 
 from preflight import preflight
@@ -26,10 +26,11 @@ from cluster_users import cluster_users, ClusterError, node_sync_control, node_r
 from node_registration import register_additional
 from online_subscription import CenterError
 import subscription_center as center
+import cluster_transition as transition
 
 CONFIG = pathlib.Path('/etc/vps-manager/config.json')
 BACKUPS = pathlib.Path('/var/backups/vps-manager')
-VERSION = '0.6.0'
+VERSION = '0.7.0'
 CF = 'https://api.cloudflare.com/client/v4'
 class Failure(Exception): pass
 
@@ -139,6 +140,18 @@ def dns_apply(zone,spec,token,*,approved=False):
     print('[成功] DNS 记录已创建并通过 API 回读。公网 DNS 缓存可能尚未更新。')
     return True
 
+def dns_verify(zone,name,ip,token):
+    # Exact Cloudflare readback; DNS resolution alone cannot prove DNS-only.
+    spec=dns_plan(zone,name,ip)
+    z=[x for x in list_result(request(CF+'/zones?'+urllib.parse.urlencode({'name':zone}),token),'result') if x.get('name')==zone]
+    if len(z)!=1 or not re.fullmatch(r'[0-9a-f]{32}',z[0].get('id','')):
+        raise Failure('区域不存在、不唯一或标识异常。')
+    obj=request(CF+'/zones/'+z[0]['id']+'/dns_records?'+urllib.parse.urlencode({'name':name,'per_page':100}),token)
+    if obj.get('result_info',{}).get('total_pages',1)>1:
+        raise Failure('DNS 查询结果未完整返回。')
+    return dns_decision([r for r in list_result(obj,'result') if r.get('name')==name],spec)=='same'
+
+
 def dns_decision(rows,spec):
     if not rows: return 'create'
     if len(rows)==1 and all(rows[0].get(k)==spec[k] for k in ('name','type','content','proxied','ttl')): return 'same'
@@ -163,7 +176,7 @@ def status():
         else: print('[跳过] 未安装 '+cmd[0])
     print('\n[完成] 只读检查；未安装的服务显示 inactive 不代表故障。')
 
-FILES=['/root/cert','/root/.acme.sh','/etc/nftables.conf','/etc/systemd/system/nftables.service.d','/etc/systemd/system/x-ui.service','/etc/systemd/system/x-ui.service.d','/etc/fail2ban','/etc/sysctl.d','/etc/modules-load.d','/etc/fstab','/etc/ssh/sshd_config','/etc/ssh/sshd_config.d','/etc/vps-manager','/etc/x-ui/vps-manager-install.json','/etc/systemd/system/vps-manager-cert-renew.service','/etc/systemd/system/vps-manager-cert-renew.timer','/etc/systemd/system/vps-manager-firewall.service','/etc/systemd/system/vps-manager-cert-reload.service','/etc/systemd/system/vps-manager-cert-reload.timer','/etc/systemd/system/vps-manager-public-subscription.socket','/etc/systemd/system/vps-manager-public-subscription.service']
+FILES=['/root/cert','/root/.acme.sh','/etc/nftables.conf','/etc/systemd/system/nftables.service.d','/etc/systemd/system/x-ui.service','/etc/systemd/system/x-ui.service.d','/etc/fail2ban','/etc/sysctl.d','/etc/modules-load.d','/etc/fstab','/etc/ssh/sshd_config','/etc/ssh/sshd_config.d','/etc/vps-manager','/etc/x-ui/vps-manager-install.json','/etc/systemd/system/vps-manager-cert-renew.service','/etc/systemd/system/vps-manager-cert-renew.timer','/etc/systemd/system/vps-manager-firewall.service','/etc/systemd/system/vps-manager-cert-reload.service','/etc/systemd/system/vps-manager-cert-reload.timer','/etc/systemd/system/vps-manager-public-subscription.socket','/etc/systemd/system/vps-manager-public-subscription.service','/etc/systemd/system/vps-manager-center-proxy.socket','/etc/systemd/system/vps-manager-center-proxy.service','/etc/systemd/system/vps-manager-worker-entry.service','/etc/systemd/system/vps-manager-subscription-center.service','/etc/systemd/system/vps-manager-subscription-center-cert.service','/etc/systemd/system/vps-manager-subscription-center-cert.timer']
 def backup():
     require_root(); db=pathlib.Path('/etc/x-ui/x-ui.db')
     if not db.is_file(): raise Failure('未找到标准 SQLite 数据库。暂不支持 PostgreSQL 或其他路径。')
@@ -212,7 +225,7 @@ def subscription_center_audit():
     if not center.audit():
         raise CenterError('订阅中心只读诊断存在未通过的检查项。')
 
-ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
+ACTIONS={'setup':setup,'status':status,'dns':dns_action,'api-check':xui_check,'backup':backup,'preflight':preflight,'system-init':system_init,'firewall':firewall,'firewall-keep':firewall_keep,'firewall-rollback':firewall_rollback,'cert-check':cert_check,'cert-issue':cert_issue,'cert-renew-test':cert_renew_test,'cert-timer':cert_timer,'panel-install':install_panel,'panel-status':panel_status,'inbound-drafts':inbound_drafts,'client-create':client_create,'inbound-activate':inbound_activate,'subscription-template':subscription_template,'subscription-setup':subscription_setup,'subscription-verify':subscription_verify,'firewall-persist':persist_enable,'firewall-persist-status':persist_status,'firewall-persist-disable':persist_disable,'cert-reload-enable':reload_enable,'cert-reload-status':reload_status,'cert-reload-disable':reload_disable,'public-subscription':public_publish,'public-subscription-status':public_status,'public-subscription-disable':public_disable,'panel-access':panel_access,'deploy-plan':wizard.deploy_plan,'deploy-run':deploy_run,'deploy-status':wizard.deploy_status,'deploy-reconcile':lambda:wizard.deploy_reconcile(dns_verify=dns_verify),'existing-scan':existing_scan,'panel-inventory':panel_inventory,'compare-panels':compare_panels,'node-plan':node_plan,'cluster-join':transition.join,'cluster-join-status':transition.status,'cluster-join-recover':transition.recover,'cluster-worker-activate':transition.activate_worker,'node-status':node_status,'node-guide':node_guide,'inbound-catalog':inbound_catalog,'user-access-audit':user_access_audit,'users':users,'deploy-start':deploy_start,'servers':registry,'cluster-users':cluster_users,'node-sync-control':node_sync_control,'node-add-worker':register_additional,'node-rename':node_rename,'node-remove-empty':node_remove,'node-expand-scope':node_expand,'node-decommission':node_decommission,'subscription-center':center.menu,'subscription-center-audit':subscription_center_audit}
 def run(action):
     try: ACTIONS[action]()
     except (Failure,InitError,FirewallError,CertError,PanelError,InboundError,ClientError,SubscriptionError,ReloadError,PublicError,DeployError,InventoryError,NodeError,CatalogError,UserError,RegistryError,ManagedError,ClusterError,CenterError,ValueError,OSError,sqlite3.Error,EOFError,KeyboardInterrupt):

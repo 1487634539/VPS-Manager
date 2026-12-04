@@ -1,0 +1,28 @@
+name: Isolated deployment contract
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/v0.7.0]
+    paths:
+      - 'VERSION'
+      - 'deploy_wizard.py'
+      - 'cluster_transition.py'
+      - 'public_entry.py'
+      - 'cert_reload.py'
+      - 'worker_entry.py'
+      - 'inbound_drafts.py'
+      - 'daily_users.py'
+      - 'bootstrap_client.py'
+      - 'subscription.py'
+      - 'tests/deployment_contract_lab.py'
+      - 'tests/panel_contract_lab.py'
+      - '.github/workflows/deployment-contract.yml'
+permissions:
+  contents: read
+jobs:
+  live-deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/deployment_contract_lab.py

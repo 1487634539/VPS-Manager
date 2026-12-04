@@ -38,6 +38,12 @@ def require_pair(actual,domain):
 
 
 def catalog(*,allow_migrating=False):
+    import worker_entry as worker
+    import cluster_transition as transition
+    if os.path.lexists(transition.STATE):
+        return transition.catalog()
+    if os.path.lexists(worker.STATE):
+        return worker_catalog()
     info=drafts.private_record()
     api=drafts.API(info,allow_settings=True)
     state=boot.private_json(boot.STATE)
@@ -104,6 +110,110 @@ def catalog(*,allow_migrating=False):
                                         'client':client_hash})}
 
 
+def worker_plan():
+    import deploy_wizard as wizard
+    state=wizard.read_state()
+    p=state['plan']
+    if p['role']!='node' or not p['options'].get('worker_reload') or not wizard.worker_peer(p):
+        raise ReloadError('从机未明确授权自动重载。')
+    return p
+
+
+def worker_snapshot(p):
+    import existing_inventory as inv
+    import node_registration as reg
+    import daily_users as daily
+    import worker_entry as worker
+    info=drafts.private_record()
+    if info['domain']!=p['domains']['panel']:
+        raise ReloadError('从机面板域名与计划不符。')
+    state=boot.private_json(worker.STATE)
+    if state.get('phase')!='verified':
+        raise ReloadError('从机管理入口尚未完整确认。')
+    worker.verify(p)
+    worker.check_private_subscription(info)
+    api=inv.ReadAPI('https://'+info['domain']+':2053/'+info['base_path'],info['api_token'],True)
+    snap=reg.snap(api)
+    if snap[0]!=state['guid']:
+        raise ReloadError('从机实例标识变化。')
+    daily.assert_available(daily.ROOT/snap[0]/'last-operation.json')
+    reg.validated_users(api,snap,allow_unattached=True)
+    return snap
+
+
+def worker_binding(p,snap,settings,info):
+    # Bind static inbound configuration, never freeze legitimate user membership
+    # or the enabled/published bits. Each restart separately verifies actual
+    # full membership and configuration before and after.
+    rows=snap[1]
+    node=p['domains']['node']
+    panel_domain=p['domains']['panel']
+    expected={x[0]:(p['prefix']+'-'+x[1],x[3]) for x in drafts.SPECS}
+    if len(rows)!=4 or {r.get('protocol') for r in rows.values()}!=set(expected):
+        raise ReloadError('从机四协议目录不完整。')
+    master=p['role']=='master'
+    if (settings.get('webListen')!='127.0.0.1' or settings.get('webPort')!=2053
+        or str(settings.get('webBasePath','')).strip('/')!=info['base_path']
+        or settings.get('subEnable') is not master or settings.get('subListen')!='127.0.0.1'):
+        raise ReloadError('本机面板或订阅监听配置变化。')
+    if master:
+        domain=p['domains']['subscription']
+        if settings.get('subPort')!=2096 or settings.get('subDomain')!=domain:
+            raise ReloadError('主机原生回环订阅绑定变化。')
+        require_pair((settings.get('subCertFile'),settings.get('subKeyFile')),domain)
+    require_pair((settings.get('webCertFile'),settings.get('webKeyFile')),panel_domain)
+    result={}
+    tags=set()
+    for i,row in rows.items():
+        proto=row['protocol']
+        if (row.get('nodeId') not in (None,0) or (row.get('remark'),row.get('port'))!=expected[proto]
+            or row.get('shareAddrStrategy')!='custom' or row.get('shareAddr')!=node
+            or type(row.get('enable')) is not bool or type(row.get('excludeFromSub')) is not bool
+            or not isinstance(row.get('tag'),str) or not row['tag'] or row['tag'] in tags):
+            raise ReloadError('从机入站静态配置变化。')
+        tags.add(row['tag'])
+        values=dict(boot.obj(row['settings']))
+        if not isinstance(values.get('clients'),list):
+            raise ReloadError('从机客户端配置异常。')
+        values['clients']=[]
+        clean=dict(row,settings=values,excludeFromSub=True)
+        if proto=='tuic':
+            server=values['server']
+            require_pair((server.get('certificate'),server.get('private_key')),node)
+        elif proto!='vless':
+            files=boot.obj(row['streamSettings'])['tlsSettings']['certificates']
+            if not isinstance(files,list) or len(files)!=1:
+                raise ReloadError('从机 TLS 证书配置不唯一。')
+            require_pair((files[0].get('certificateFile'),files[0].get('keyFile')),node)
+        result[str(i)]={'hash':boot.config_hash(clean),'tag':row['tag']}
+    domains={panel_domain,node}
+    if master:
+        domains.add(p['domains']['subscription'])
+    return {'role':'cluster-master' if master else 'node','panel':panel_domain,
+            'subscription':p['domains']['subscription'] if master else None,'domains':sorted(domains),
+            'ports':[],'binding_hash':boot.digest({'guid':snap[0],'rows':result,'settings':settings})}
+
+
+def worker_catalog():
+    p=worker_plan()
+    info=drafts.private_record()
+    snap=worker_snapshot(p)
+    settings=sub.read_settings(drafts.API(info,allow_settings=True))
+    return worker_binding(p,snap,settings,info)
+
+
+def worker_runtime(plan):
+    import daily_users as daily
+    p=worker_plan()
+    snap=worker_snapshot(p)
+    info=drafts.private_record()
+    settings=sub.read_settings(drafts.API(info,allow_settings=True))
+    if worker_binding(p,snap,settings,info)!=plan:
+        raise ReloadError('从机证书绑定或静态拓扑发生变化。')
+    ports={boot.PROTOCOLS[r['protocol']] for r in snap[1].values() if r['enable']}
+    return daily.stable(snap),ports
+
+
 def snapshots(domains):
     result={}
     for domain in domains:
@@ -126,10 +236,18 @@ def snapshots(domains):
 def verify(plan):
     if panel.cmd(['systemctl','is-active','x-ui'])!='active':
         raise ReloadError('x-ui 未运行。')
-    panel.listeners_check()
     panel.tls_probe(plan['panel'],folder(plan['panel']))
-    sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
-    needed={tuple(x) for x in plan['ports']}
+    if plan.get('role')=='node':
+        _,needed=worker_runtime(plan)
+    elif plan.get('role')=='cluster-master':
+        import cluster_transition as transition
+        _,needed=transition.runtime(plan)
+        panel.listeners_check()
+        sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
+    else:
+        panel.listeners_check()
+        sub.verify_local_tls(plan['subscription'],folder(plan['subscription']))
+        needed={tuple(x) for x in plan['ports']}
     for n in range(15):
         if needed<=boot.listeners():
             return
@@ -151,12 +269,18 @@ def reconcile(state,plan):
     if current==state.get('loaded'):
         print('[跳过] 绑定证书未变化，不重启服务。')
         return
+    runtime_fn=worker_runtime if plan.get('role')=='node' else None
+    if plan.get('role')=='cluster-master':
+        from cluster_transition import runtime as runtime_fn
+    runtime=runtime_fn(plan) if runtime_fn else None
     # Persist pending before requesting a restart. Unknown result is never automatically retried.
     state.update(phase='pending',pending=current)
     save(state)
     try:
         panel.cmd(['systemctl','restart','x-ui'],timeout=60)
         verify(plan)
+        if runtime is not None and runtime_fn(plan)!=runtime:
+            raise ReloadError('重启期间主从用户授权或入站状态变化；停止自动重试。')
         if catalog()!=plan or snapshots(plan['domains'])!=current:
             raise ReloadError('重启期间配置或证书再次变化。')
         state.update(phase='armed',loaded=current,pending=None)
@@ -165,7 +289,7 @@ def reconcile(state,plan):
         state['phase']='failed'
         save(state)
         raise
-    print('[成功] 证书变化后仅重启一次；面板及订阅 TLS、入站端口已验证。')
+    print('[成功] 证书变化后仅重启一次；面板 TLS、适用订阅 TLS 及启用入站端口已验证。')
     print('[提示] UDP QUIC 证书、真实协议认证和外部访问仍需客户端验证。')
 
 
@@ -190,7 +314,7 @@ def reload_enable(*, ask=None):
         raise ReloadError('已有自动重载记录或服务；不覆盖。')
     print('【启用证书变更自动重启】仅新装隔离测试面板。')
     print('每约 15 分钟检查绑定证书；变化时重启 x-ui，可能中断所有节点。现有续签任务保持不变。')
-    print('先验证当前面板、订阅和端口；本版不自动接管公网面板或已有服务器。')
+    print('先验证当前面板、适用订阅和端口；仅支持本工具初始化的主机或受限从机。')
     if ask('确认启用？[YES]：').strip()!='YES':
         print('[取消]')
         return
