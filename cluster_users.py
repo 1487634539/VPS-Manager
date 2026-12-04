@@ -596,6 +596,10 @@ def rename_node(master,worker,before,ident,name,*,lab_body=None,attempts=60):
 
 
 def node_rename():
+    import cluster_transition as transition
+    if transition.present():
+        from managed_fleet import change_worker
+        return change_worker('rename')
     pair=select_cluster()
     if pair is None:
         return
@@ -767,6 +771,10 @@ def decommission(master,workers,before,ident,*,lab=False):
 
 
 def node_decommission():
+    import cluster_transition as transition
+    if transition.present():
+        from managed_fleet import change_worker
+        return change_worker('retire')
     pair=select_cluster()
     if pair is None:
         return
@@ -858,6 +866,10 @@ def expand_scope(master,workers,before,ident,tags,*,lab_body=None,attempts=60):
 
 
 def node_expand():
+    import cluster_transition as transition
+    if transition.present():
+        from managed_fleet import change_worker
+        return change_worker('scope')
     pair=select_cluster()
     if pair is None:
         return
@@ -943,6 +955,9 @@ def select_pair():
 
 
 def select_cluster():
+    import cluster_transition as transition
+    if transition.present():
+        return transition.connected()
     master=registry.select_api('主面板')
     if master is None:
         return None

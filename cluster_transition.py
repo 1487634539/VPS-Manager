@@ -47,7 +47,31 @@ def read_state(*,phases=('ready',)):
     require(s.get('schema')==1 and s.get('phase') in phases,'主从迁移状态未确认；禁止写入或自动重试。')
     for k in ('master','worker','plan_hash','panels_hash'):
         require(isinstance(s.get(k),str) and re.fullmatch(r'[0-9a-f]{64}',s[k]),'主从迁移标识异常。')
+    if 'fleet' in s:
+        fleet_scopes(s)
     return s
+
+
+def fleet_scopes(s):
+    scopes=s.get('fleet',{s['worker']:s['tags']})
+    require(isinstance(scopes,dict) and 1<=len(scopes)<=7
+            and s['master'] not in scopes,'受管从机数量或身份异常。')
+    for guid,tags in scopes.items():
+        require(isinstance(guid,str) and re.fullmatch(r'[0-9a-f]{64}',guid)
+                and isinstance(tags,list) and bool(tags) and tags==sorted(set(tags))
+                and all(nodes.valid_tag(t) for t in tags),'受管同步范围记录异常。')
+    return scopes
+
+
+def validate_fleet(s,cfg,c):
+    scopes=fleet_scopes(s)
+    require(len(cfg['panels'])==1+len(scopes) and boot.digest(cfg['panels'])==s['panels_hash']
+            and cfg['panels'][0]['guid']==s['master'] and
+            {x['guid'] for x in cfg['panels'][1:]}==set(scopes),'受管主从配置发生变化。')
+    require(c['master'][0]==s['master'] and
+            {x['worker'][0]:sorted(x['tags']) for x in c['peers']}==scopes,
+            '受管实际节点或同步范围已变化。')
+    return True
 
 
 def local_plan():
@@ -180,13 +204,10 @@ def topology(*,phases=('ready',)):
     s=read_state(phases=phases)
     p=local_plan()
     cfg=center.load()
-    require(len(cfg['panels'])==2 and boot.digest(cfg['panels'])==s['panels_hash'] and
-            cfg['panels'][0]['guid']==s['master'] and cfg['panels'][1]['guid']==s['worker'],
-            '受管主从配置发生变化。')
+    require(boot.digest(cfg['panels'])==s['panels_hash'],'受管连接配置变化。')
     native_private()
     c=online.capture(cfg)
-    require(len(c['peers'])==1 and sorted(c['peers'][0]['tags'])==s['tags'],
-            '受管同步范围已变化。')
+    validate_fleet(s,cfg,c)
     require(local_binding(p,c)==s['binding'],'主机证书或静态入站基线变化。')
     return s,cfg,c
 
@@ -209,7 +230,7 @@ def runtime(plan):
 def connected():
     _,cfg,_=topology()
     apis=[online.api_for(p) for p in cfg['panels']]
-    return apis[0],apis[1]
+    return apis[0],apis[1] if len(apis)==2 else apis[1:]
 
 
 def user_guard(master,workers):
@@ -217,10 +238,7 @@ def user_guard(master,workers):
         return reg.guard()
     s,cfg,_=topology()
     apis=cluster.worker_apis(workers)
-    require(len(apis)==1 and same_api(master,online.api_for(cfg['panels'][0])) and
-            same_api(apis[0],online.api_for(cfg['panels'][1])) and
-            registry.identity(master)==s['master'] and registry.identity(apis[0])==s['worker'],
-            '仅允许对已核验的本机主从执行集中用户写入。')
+    verify_connections(s,cfg,master,apis)
     center.verify_phase(cfg,center.state_for(cfg))
     require(center.is_active(center.RENEW+'.timer'),'订阅中心证书定时器未运行。')
     if local_plan()['options'].get('center_proxy'):
@@ -229,6 +247,17 @@ def user_guard(master,workers):
     require(state.get('phase')=='armed' and state.get('pending') is None and state.get('plan')==s['binding']
             and state.get('script')==str(reload.SCRIPT) and
             cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','主机重载状态未确认。')
+
+
+def verify_connections(s,cfg,master,apis):
+    require(len(apis)==len(cfg['panels'])-1 and
+            same_api(master,online.api_for(cfg['panels'][0])) and registry.identity(master)==s['master'],
+            '受管主机连接不同。')
+    actual={registry.identity(api):api for api in apis}
+    require(len(actual)==len(apis) and set(actual)==set(fleet_scopes(s)),
+            '受管从机连接不完整或身份重复。')
+    require(all(same_api(actual[x['guid']],online.api_for(x)) for x in cfg['panels'][1:]),
+            '受管从机 HTTPS 端点变化。')
 
 
 def check_initial_https(p,cfg,c):
@@ -445,15 +474,13 @@ def join():
 
 
 def activation_plan(c,ids):
-    require(len(c['peers'])==1 and isinstance(ids,list) and ids==sorted(set(ids)) and bool(ids),
-            '仅支持已核验的单从精确入站范围。')
-    peer=c['peers'][0]
-    mapping=peer['mapping']
-    require(set(ids)<=set(mapping.values()),'只能启用当前选定的从机入站。')
+    require(1<=len(c['peers'])<=7 and isinstance(ids,list) and ids==sorted(set(ids)) and bool(ids),
+            '必须精确选择已核验的从机入站。')
+    mappings={mi:(peer,wi) for peer in c['peers'] for wi,mi in peer['mapping'].items()}
+    require(set(ids)<=set(mappings),'只能启用当前选定的从机入站。')
     pairs=[]
-    for wi,mi in sorted(mapping.items()):
-        if mi not in ids:
-            continue
+    for mi in ids:
+        peer,wi=mappings[mi]
         for row in (c['master'][1][mi],peer['worker'][1][wi]):
             require(row.get('enable') is False and row.get('excludeFromSub') is True
                     and not cluster.embedded(row),'只允许禁用、未发布、无用户的入站。')
@@ -467,13 +494,14 @@ def changed_snapshot(s,ident,**fields):
     return result
 
 
-def await_projection(master,worker,expected_master,expected_worker,*,lab=False,attempts=60):
+def await_projection(master,worker,expected_master,expected_worker,*,lab=False,attempts=60,other_peers=None):
     # A bounded read-only wait for the exact expected snapshots; no write retries.
     for i in range(attempts):
         try:
             c=cluster.capture(master,worker,lab=lab)
-            if (daily.stable(c['master'])==daily.stable(expected_master) and
-                daily.stable(c['peers'][0]['worker'])==daily.stable(expected_worker)):
+            actual={p['worker'][0]:daily.stable(p['worker']) for p in c['peers']}
+            expected=dict(other_peers or {},**{expected_worker[0]:daily.stable(expected_worker)})
+            if daily.stable(c['master'])==daily.stable(expected_master) and actual==expected:
                 return c
         except (cluster.ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
             pass
@@ -482,7 +510,8 @@ def await_projection(master,worker,expected_master,expected_worker,*,lab=False,a
     if lab:
         # Only synthetic isolated fixtures; never emit raw settings or secrets.
         try:
-            a,b=reg.snap(master,remote=True),reg.snap(worker)
+            a=reg.snap(master,remote=True)
+            b=next(reg.snap(w) for w in cluster.worker_apis(worker) if registry.identity(w)==expected_worker[0])
             for role,got,want in (('master',a,expected_master),('worker',b,expected_worker)):
                 print('LAB '+role+' snapshot stable='+str(daily.stable(got)==daily.stable(want)),flush=True)
                 for i in sorted(set(got[1])&set(want[1])):
@@ -497,33 +526,36 @@ def await_projection(master,worker,expected_master,expected_worker,*,lab=False,a
 def enable_one(master,worker,before,wi,mi,*,lab=False,attempts=60):
     from deploy_wizard import publication_body
     require(activation_plan(before,[mi])==[(wi,mi)],'启用目标与映射不同。')
-    a,b=before['master'],before['peers'][0]['worker']
+    peer=next(p for p in before['peers'] if p['mapping'].get(wi)==mi)
+    a,b=before['master'],peer['worker']
+    others={p['worker'][0]:daily.stable(p['worker']) for p in before['peers'] if p is not peer}
     # v3.12.0's adoptedWireInbound explicitly keeps ExcludeFromSub master-authored.
     # The master's remote update pushes both flags and the reviewed full row.
     daily.decode(daily.response(master,'POST','inbounds/setEnable/'+str(mi),{'enable':True}))
     after=await_projection(master,worker,changed_snapshot(a,mi,enable=True),
-                           changed_snapshot(b,wi,enable=True),lab=lab,attempts=attempts)
+                           changed_snapshot(b,wi,enable=True),lab=lab,attempts=attempts,other_peers=others)
     row=after['master'][1][mi]
-    require(row.get('nodeId')==after['peers'][0]['node'] and not cluster.embedded(row),
+    target=next(p for p in after['peers'] if p['worker'][0]==b[0])
+    require(row.get('nodeId')==target['node'] and not cluster.embedded(row),
             '远程入站映射或用户范围变化。')
     daily.decode(daily.response(master,'POST','inbounds/update/'+str(mi),publication_body(row)))
     return await_projection(master,worker,changed_snapshot(after['master'],mi,excludeFromSub=False),
-                            changed_snapshot(after['peers'][0]['worker'],wi,excludeFromSub=False),
-                            lab=lab,attempts=attempts)
+                            changed_snapshot(target['worker'],wi,excludeFromSub=False),
+                            lab=lab,attempts=attempts,other_peers=others)
 
 
 def activate_worker():
     master,worker=connected()
     user_guard(master,worker)
     before=cluster.capture(master,worker)
-    peer=before['peers'][0]
     available={}
-    for wi,mi in sorted(peer['mapping'].items()):
-        a,b=before['master'][1][mi],peer['worker'][1][wi]
-        if all(r.get('enable') is False and r.get('excludeFromSub') is True and not cluster.embedded(r)
-               for r in (a,b)):
-            available[mi]=wi
-            print(str(mi)+' | '+a['protocol']+' | '+str(a['port']))
+    for peer in before['peers']:
+        for wi,mi in sorted(peer['mapping'].items()):
+            a,b=before['master'][1][mi],peer['worker'][1][wi]
+            if all(r.get('enable') is False and r.get('excludeFromSub') is True and not cluster.embedded(r)
+                   for r in (a,b)):
+                available[mi]=wi
+                print(str(mi)+' | 从节点 '+str(peer['node'])+' | '+a['protocol']+' | '+str(a['port']))
     require(bool(available),'没有可启用的空白受管从机入站。')
     ids=boot.pick(input('精确选择需启用和发布的主面板入站 ID：').strip(),available)
     pairs=activation_plan(before,ids)
@@ -541,13 +573,13 @@ def activate_worker():
         journal=folder/'last-operation.json'
         for path in (journal,folder/'sync-control.json',reg.ROOT/before['master'][0]/'last-registration.json'):
             daily.assert_available(path)
-        for s in (before['master'],peer['worker']):
+        for s in [before['master']]+[p['worker'] for p in before['peers']]:
             daily.assert_available(daily.ROOT/s[0]/'last-operation.json')
-        backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in (master,worker)]
+        backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in [master,*cluster.worker_apis(worker)]]
         fresh=cluster.capture(master,worker)
         require(cluster.baseline(fresh)==cluster.baseline(before),'备份期间配置变化。')
         state={'phase':'pending','operation':'activate-empty-worker','master':before['master'][0],
-               'worker':peer['worker'][0],'ids':ids,'backups':backups,'plan_hash':cluster.baseline(before),
+               'workers':[p['worker'][0] for p in before['peers']],'ids':ids,'backups':backups,'plan_hash':cluster.baseline(before),
                'confirmed':[]}
         boot.save_to(journal,state,initial=not os.path.lexists(journal))
         for wi,mi in pairs:
@@ -568,10 +600,10 @@ def status():
     if not present():
         print('尚无本机主从迁移记录。')
         return
-    s=read_state(phases=('pending','verifying','ready','failed'))
+    s=read_state(phases=('pending','verifying','ready','failed','fleet-pending','fleet-failed'))
     print('主从迁移状态：'+s['phase'])
     if s['phase']=='ready':
         topology()
-        print('[通过] 实际主从拓扑与证书绑定匹配。')
+        print('[通过] 实际主从拓扑与证书绑定匹配；从机 '+str(len(fleet_scopes(s)))+'/7 台。')
     else:
         print('[提示] 不自动重试；请核对私有迁移备份、节点注册记录和服务状态。')

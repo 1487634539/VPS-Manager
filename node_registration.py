@@ -265,14 +265,19 @@ def pause_if_known(master,ident,name,tags,worker_guid):
 
 
 def execute(master,worker,name,tags,plan,existing_apis=None,*,transition=False):
-    if transition:
+    if transition=='fleet':
+        from managed_fleet import registration_guard
+    elif transition is True:
         from cluster_transition import registration_guard
-        registration_guard(master,worker,name,tags,plan)
-        require(not existing_apis,'迁移仅允许首次接入。')
+        require(not existing_apis,'首次迁移仅允许一个从机。')
     else:
+        require(transition is False,'未知迁移模式。')
         guard()
+        registration_guard=None
+    if registration_guard:
+        registration_guard(master,worker,name,tags,plan)
     with drafts.lock():
-        if transition:
+        if registration_guard:
             registration_guard(master,worker,name,tags,plan)
         cert.private_dir(ROOT)
         folder=ROOT/plan['master'][0]
@@ -350,6 +355,10 @@ def register(master,worker,name,tags):
 
 def register_additional():
     import cluster_users as cluster
+    import cluster_transition as transition
+    if transition.present():
+        from managed_fleet import add_worker
+        return add_worker()
     guard()
     pair=cluster.select_cluster()
     if pair is None:

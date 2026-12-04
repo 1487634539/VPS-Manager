@@ -1,0 +1,546 @@
+"""Coordinated lifecycle of the tool-managed master and up to seven workers.
+
+Never adopts unrelated local OS state, never replays an uncertain API write.
+The transition record is the commit gate for user writes and certificate reload.
+All panel and subscription credentials remain root-only.
+"""
+import contextlib
+import copy
+import os
+import pathlib
+import re
+import secrets
+import time
+
+import bootstrap_client as boot
+import certificate as cert
+import cert_reload as reload
+import cluster_transition as transition
+import cluster_users as cluster
+import daily_users as daily
+import existing_inventory as inv
+import inbound_drafts as drafts
+import node_planning as nodes
+import node_registration as reg
+import online_subscription as online
+import server_registry as registry
+import subscription_center as center
+
+require=transition.require
+
+
+def snapshot_map(c):
+    return {p['worker'][0]:{'node':p['node'],'tags':sorted(p['tags']),
+                           'mapping':{str(k):v for k,v in p['mapping'].items()},
+                           'digest':daily.stable(p['worker']),'address':p['node_address']} for p in c['peers']}
+
+
+def account_bindings(cfg,c):
+    for email,entry in cfg['accounts'].items():
+        # A deleted/expired/disabled account must not acquire another identity.
+        if email in c['au']:
+            require(online.account_binding(c['master'][0],c['au'][email]['client'])==entry['binding'],
+                    '旧订阅能力与账号身份不符。')
+            try:
+                online.authorized_nodes(cfg,c,email,entry)
+            except online.Denied:
+                pass
+
+
+def visible_nodes(cfg,c):
+    result={}
+    for email,entry in cfg['accounts'].items():
+        try:
+            rows,_=online.authorized_nodes(cfg,c,email,entry)
+            result[email]=rows
+        except online.Denied:
+            result[email]=None
+    return result
+
+
+def ready():
+    p=transition.local_plan()
+    s,cfg,c=transition.topology()
+    master=online.api_for(cfg['panels'][0])
+    apis=[online.api_for(x) for x in cfg['panels'][1:]]
+    # Fixed installed service paths must already belong to this release.
+    # No implicit switch of older pinned service programs.
+    transition.user_guard(master,apis)
+    old_reload=transition.reload_ready()
+    cs=center.state_for(cfg)
+    account_bindings(cfg,c)
+    require(transition.local_binding(p,c)==s['binding'],'本机入站基线变化。')
+    check_journals(c)
+    return p,s,cfg,c,master,apis,old_reload,cs
+
+
+def check_journals(c):
+    guid=c['master'][0]
+    for path in (reg.ROOT/guid/'last-registration.json',cluster.ROOT/guid/'last-operation.json',
+                 cluster.ROOT/guid/'sync-control.json'):
+        daily.assert_available(path)
+    for snap in [c['master']]+[p['worker'] for p in c['peers']]:
+        daily.assert_available(daily.ROOT/snap[0]/'last-operation.json')
+
+
+def select_peer(c):
+    for p in c['peers']:
+        print(str(p['node'])+' | '+p['node_address']+' | '+str(len(p['tags']))+' 条受管入站')
+    i=boot.bounded_int(input('目标从节点 ID：').strip(),1,2147483647)
+    match=[p for p in c['peers'] if p['node']==i]
+    require(len(match)==1,'从节点未核验。')
+    return match[0]
+
+
+def find_api(apis,guid):
+    matches=[a for a in apis if registry.identity(a)==guid]
+    require(len(matches)==1,'从机身份不唯一。')
+    return matches[0]
+
+
+def add_plan(cfg,c,master,worker,name,region,tags,*,existing=False):
+    require(len(cfg['panels'])<8,'最多一主七从。')
+    plan=reg.prepare(master,worker,tags,existing=c,migrate_custom=True)
+    if not existing:
+        transition.check_empty_worker(plan)
+    else:
+        # Nonempty imports must be fully selected, no silent split/merge.
+        require(set(plan['imported'])==set(plan['worker'][2]),'已有从机用户并非全部处于明确同步范围。')
+        require(all(reg.share_strategy(r)[0]=='custom' for r in plan['worker'][1].values()
+                    if r['tag'] in tags),'已有从机迁移要求自定义分享域名，禁止隐式更改客户端地址。')
+    entry=transition.worker_panel(worker,region,plan['worker'][0])
+    new=online.validate(dict(cfg,panels=cfg['panels']+[entry]))
+    return plan,new
+
+
+def verify_retained(before,after,*,changed_guid=None,allow_master_extra=False):
+    a,b=before['master'],after['master']
+    require(a[0]==b[0] and set(a[1])<=set(b[1]) and set(a[2])<=set(b[2]),
+            '已有主机入站或用户丢失。')
+    if not allow_master_extra:
+        require(set(a[1])==set(b[1]) and set(a[2])==set(b[2]),'出现计划外用户或入站。')
+    require(daily.stable((b[0],{i:b[1][i] for i in a[1]},{n:b[2][n] for n in a[2]}))==daily.stable(a),
+            '已有主机配置或认证变化。')
+    old,new=snapshot_map(before),snapshot_map(after)
+    require(all(g in new and new[g]==x for g,x in old.items() if g!=changed_guid),
+            '其他从机配置、端点或映射变化。')
+
+
+def registration_guard(master,worker,name,tags,plan):
+    s=transition.read_state(phases=('fleet-pending',))
+    evidence=read_evidence(s)
+    require(evidence['operation']=='add' and evidence['registration_digest']==plan['digest']
+            and evidence['name']==name and evidence['tags']==sorted(tags)
+            and registry.identity(master)==s['master']
+            and registry.identity(worker)==evidence['target'],'扩容注册请求与确认记录不同。')
+    old=evidence['old_config']
+    require(center.load()==old and boot.digest(old['panels'])==s['panels_hash']
+            and transition.same_api(master,online.api_for(old['panels'][0]))
+            and transition.same_api(worker,online.api_for(evidence['new_config']['panels'][-1])),
+            '扩容连接或配置变化。')
+    require(plan['existing_nodes']==sorted(x['node'] for x in evidence['before_peers'].values()),
+            '现有节点范围不一致。')
+    stopped()
+
+
+def stopped():
+    require(not center.is_active() and not center.is_active(center.RENEW+'.timer')
+            and cert.call(['systemctl','is-active',reload.NAME+'.timer'])[1]=='inactive'
+            and cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),
+            '订阅或证书重载服务尚未停止。')
+
+
+def read_evidence(s):
+    path=pathlib.Path(s['fleet_evidence'])
+    require(path.parent==reg.ROOT/s['master'] and re.fullmatch(r'fleet-[0-9a-f]{24}\.json',path.name),
+            '受管变更记录路径异常。')
+    e=boot.private_json(path)
+    require(e.get('schema')==1 and boot.digest(e)==s['fleet_evidence_hash'],'受管变更记录摘要变化。')
+    return e
+
+
+def pause_services(cs):
+    cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
+    require(cert.call(['systemctl','is-active',reload.NAME+'.service'])[1] in ('inactive','failed'),
+            '证书重载任务正在运行。')
+    center.call('disable','--now',center.RENEW+'.timer')
+    cs['phase']='pending'
+    center.save_state(cs)
+    center.stop_service()
+    stopped()
+
+
+def finish(p,s,e,after):
+    new=online.validate(e['new_config'])
+    account_bindings(new,after)
+    # Every prior online capability must retain its exact authorized nodes
+    # unless a region regroup was explicitly chosen.
+    previous=e['visible']
+    now=visible_nodes(new,after)
+    if e['operation']=='endpoint':
+        require(set(previous)==set(now),'已有账号集合变化。')
+        for email in previous:
+            a,b=previous[email],now[email]
+            if a is None or b is None:
+                require(a==b,'原账号可用状态变化。')
+            else:
+                strip=lambda rows:sorted(boot.digest({k:v for k,v in x[1].items() if k!='name'}) for x in rows)
+                require(strip(a)==strip(b),'管理端点变更改变了代理数据面。')
+    else:
+        require(boot.digest(previous)==boot.digest(now),'旧账号订阅授权或节点内容变化。')
+    require(transition.local_binding(p,after)==s['binding']
+            and reload.snapshots(s['binding']['domains'])==e['old_reload']['loaded'],'主机证书或本地入站变化。')
+    scopes={x['worker'][0]:sorted(x['tags']) for x in after['peers']}
+    require(scopes==e['new_scopes'],'实际同步范围与计划不符。')
+    center.save_config(new)
+    s['fleet']=scopes
+    s['panels_hash']=boot.digest(new['panels'])
+    s['phase']='verifying'
+    boot.save_to(transition.STATE,s)
+    reload.verify(s['binding'])
+    center.activate(new,center.state_for(new))
+    if p.get('options',{}).get('center_proxy'):
+        transition.public.center_proxy_runtime(p)
+    # Existing link files are not regenerated; real HTTPS checked when
+    # the initial account remains entitled. Inactive accounts stay denied.
+    if now.get(p['user']) is not None:
+        transition.check_initial_https(p,new,after)
+    s['phase']='ready'
+    boot.save_to(transition.STATE,s)
+    cert.ok(['systemctl','enable','--now',reload.NAME+'.timer'])
+    require(cert.ok(['systemctl','is-active',reload.NAME+'.timer'])=='active','主机重载定时器未恢复。')
+
+
+def fail(s):
+    s['phase']='fleet-failed'
+    with contextlib.suppress(Exception):
+        boot.save_to(transition.STATE,s)
+    with contextlib.suppress(Exception):
+        cert.ok(['systemctl','disable','--now',reload.NAME+'.timer'])
+    with contextlib.suppress(Exception):
+        center.call('disable','--now',center.RENEW+'.timer')
+    with contextlib.suppress(Exception):
+        center.stop_service()
+        cs=center.state_for(center.load())
+        cs['phase']='pending'
+        center.save_state(cs)
+    print('[中止] 保留受管变更记录，禁止重发注册或节点修改请求。')
+
+
+def readback(cfg,verify,*,attempts=60,apis=None,lab=False):
+    for i in range(attempts):
+        try:
+            c=online.capture(cfg,apis=apis,lab=lab)
+            verify(c)
+            return c
+        except (cluster.ClusterError,nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError,online.CenterError):
+            if i+1==attempts:
+                raise
+            time.sleep(1)
+
+
+def transact(review,operation,target,new,new_scopes,apply,*,registration=None,extra=None):
+    p,s,cfg,before,master,apis,old_reload,cs=review
+    with center.locked():
+        with drafts.lock():
+            current=ready()
+            require(current[1]==s and current[2]==cfg and cluster.baseline(current[3])==cluster.baseline(before)
+                    and current[6]==old_reload and current[7]==cs,'确认期间受管状态变化。')
+            folder=reg.ROOT/s['master']
+            cert.private_dir(reg.ROOT)
+            cert.private_dir(folder)
+            backups=[str(daily.backup_file(daily.UserAPI(a).backup(),folder)) for a in [master,*apis]]
+            require(cluster.baseline(online.capture(cfg))==cluster.baseline(before),'备份期间拓扑变化。')
+            evidence={'schema':1,'operation':operation,'target':target,'old_config':cfg,'new_config':new,
+                      'old_state':s,'old_reload':old_reload,'old_center_state':cs,'backups':backups,
+                      'before_master':daily.stable(before['master']),'before_peers':snapshot_map(before),
+                      'visible':visible_nodes(cfg,before),'new_scopes':new_scopes}
+            if registration:
+                evidence.update(registration_digest=registration['digest'],worker_digest=daily.stable(registration['worker']))
+            if extra:
+                evidence.update(extra)
+            path=folder/('fleet-'+secrets.token_hex(12)+'.json')
+            boot.save_to(path,evidence,initial=True)
+            s=dict(s,phase='fleet-pending',fleet_evidence=str(path),fleet_evidence_hash=boot.digest(evidence))
+            boot.save_to(transition.STATE,s)
+        try:
+            pause_services(dict(cs))
+            after=apply(evidence)
+            # Immutable post-write proof, persisted before any service change.
+            proof={'schema':1,'evidence_hash':s['fleet_evidence_hash'],
+                   'master':daily.stable(after['master']),'peers':snapshot_map(after)}
+            boot.save_to(path.with_suffix('.verified.json'),proof,initial=True)
+            with drafts.lock():
+                require(transition.read_state(phases=('fleet-pending',))==s,'受管操作记录变化。')
+                after=online.capture(new)
+                require(daily.stable(after['master'])==proof['master'] and snapshot_map(after)==proof['peers'],
+                        '最终提交前拓扑变化。')
+                finish(p,s,evidence,after)
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 受管变更已完成，原订阅 Token 保留。')
+    return True
+
+
+def add_worker():
+    review=ready()
+    p,s,cfg,before,master,apis,_,_=review
+    require(len(apis)<7,'已达到七台从机上限。')
+    worker=registry.select_api('新从面板')
+    if worker is None:
+        return
+    name=input('从节点名称：').strip()
+    region=input('地区代码：').strip().upper()
+    nodes.connection(worker,name)
+    existing=input('接入已有独立测试面板（包含现有用户）？[YES/默认否]：').strip()=='YES'
+    print('仅受控测试面板，需确认从机未被其他主机管理；将探测其 TLS/API。')
+    if input('确认执行无保存探测？[YES]：').strip()!='YES':
+        return
+    nodes.health_probe(nodes.probe(master,'nodes/test',worker,name))
+    direct=nodes.options(worker.get('inbounds/options'),direct=True)
+    choices=nodes.compare_options(direct,nodes.options(nodes.probe(master,'nodes/inbounds',worker,name),direct=False))
+    for i,t in enumerate(choices,1):
+        print(str(i)+' | '+direct[t][0]+' | '+str(direct[t][1]))
+    tags=sorted(nodes.selection(input('同步入站编号（逗号分隔）：'),choices))
+    plan,new=add_plan(cfg,before,master,worker,name,region,tags,existing=existing)
+    target=plan['worker'][0]
+    scopes=dict(transition.fleet_scopes(s),**{target:tags})
+    print('新增从机；现有 '+str(len(apis))+' 台从机与账号授权保持不变。将导入 '+str(len(plan['imported']))+' 个非冲突账号，不自动签发订阅。')
+    if input('确认备份并接入？[YES]：').strip()!='YES':
+        return
+    def apply(e):
+        reg.execute(master,worker,name,tags,plan,existing_apis=apis,transition='fleet')
+        def verify(after):
+            verify_retained(before,after,allow_master_extra=True)
+            matches=[x for x in after['peers'] if x['worker'][0]==target]
+            require(len(matches)==1 and daily.stable(matches[0]['worker'])==daily.stable(plan['worker'])
+                    and sorted(matches[0]['tags'])==tags,'新从机读回变化。')
+            require(set(after['master'][2])-set(before['master'][2])==set(plan['imported']),'导入用户集合不同。')
+            require(set(after['master'][1])-set(before['master'][1])==set(matches[0]['mapping'].values()),
+                    '新增远程入站范围不同。')
+        return readback(new,verify)
+    return transact(review,'add',target,new,scopes,apply,registration=plan,extra={'name':name,'tags':tags})
+
+
+def idle(row):
+    return (row.get('enable') is False and row.get('excludeFromSub') is True
+            and not cluster.embedded(row) and inv.integer(row.get('up'))==0 and inv.integer(row.get('down'))==0)
+
+
+def scope_plan(c,peer,tags):
+    require(isinstance(tags,list) and tags==sorted(set(tags)) and bool(tags)
+            and tags!=sorted(peer['tags']),'范围必须明确、非空且有变化。')
+    rows={r['tag']:(i,r) for i,r in peer['worker'][1].items()}
+    require(set(tags)<=set(rows),'同步 tag 不存在。')
+    for tag in set(tags)^set(peer['tags']):
+        wi,r=rows[tag]
+        require(idle(r),'仅允许调整停用、未发布、无用户且无流量的入站。')
+        if wi in peer['mapping']:
+            require(idle(c['master'][1][peer['mapping'][wi]]),'主机投影仍在使用。')
+        else:
+            require(reg.share_strategy(r)[0] in ('node','custom'),'不支持的分享地址。')
+    return {rows[t][0]:t for t in tags}
+
+
+def verify_scope(before,after,peer,tags):
+    guid=peer['worker'][0]
+    old,new=snapshot_map(before),snapshot_map(after)
+    require(set(old)==set(new) and all(old[g]==new[g] for g in old if g!=guid),'其他节点变化。')
+    q=next(x for x in after['peers'] if x['worker'][0]==guid)
+    require(q['node']==peer['node'] and q['node_address']==peer['node_address']
+            and daily.stable(q['worker'])==daily.stable(peer['worker']) and sorted(q['tags'])==tags,
+            '同步范围调整改变了实际从机配置。')
+    retained=set(peer['mapping'])&set(q['mapping'])
+    require(all(peer['mapping'][i]==q['mapping'][i] for i in retained),'保留的入站 ID 变化。')
+    a,b=before['master'],after['master']
+    removed=set(peer['mapping'].values())-set(q['mapping'].values())
+    added=set(q['mapping'].values())-set(peer['mapping'].values())
+    require(set(b[1])==(set(a[1])-removed)|added and
+            daily.stable((a[0],{i:r for i,r in a[1].items() if i not in removed},a[2]))==
+            daily.stable((b[0],{i:r for i,r in b[1].items() if i not in added},b[2])),
+            '现有入站、用户或权限变化。')
+    require(all(idle(b[1][i]) for i in added),'新增投影不是空闲禁用状态。')
+
+
+def endpoint_plan(cfg,peer,new_api,region):
+    guid=peer['worker'][0]
+    require(registry.identity(new_api)==guid and daily.stable(reg.snap(new_api))==daily.stable(peer['worker']),
+            '新端点不是原实例或实际配置已变化。')
+    require(all(reg.share_strategy(peer['worker'][1][i])[0]=='custom' for i in peer['mapping']),
+            '管理端点变更仅允许独立 custom 数据面域名，避免意外改变客户端地址。')
+    entry=transition.worker_panel(new_api,region,guid)
+    return online.validate(dict(cfg,panels=[entry if x['guid']==guid else x for x in cfg['panels']]))
+
+
+def change_worker(operation):
+    review=ready()
+    p,s,cfg,before,master,apis,_,_=review
+    peer=select_peer(before)
+    guid=peer['worker'][0]
+    api=find_api(apis,guid)
+    row=next(r for r in inv.rows(master.get('nodes/list')) if r['id']==peer['node'])
+    require(row.get('outboundTag') in (None,''),'不支持经出站桥接的节点。')
+    scopes=dict(transition.fleet_scopes(s))
+    new=cfg
+    name=row['name']
+    tags=sorted(peer['tags'])
+    replacement=api
+    if operation=='rename':
+        name=input('新管理名称：').strip()
+        require(not any(x['name']==name for x in inv.rows(master.get('nodes/list'))),'名称相同或重复。')
+    elif operation=='endpoint':
+        replacement=inv.input_panel('同一从面板的新 HTTPS 端点')
+        if replacement is None:
+            return
+        region=input('新地区代码（原地区可保持）：').strip().upper()
+        new=endpoint_plan(cfg,peer,replacement,region)
+        require(new!=cfg,'连接配置没有变化。')
+        if input('确认向主机执行新端点无保存探测？[YES]：').strip()!='YES':
+            return
+        nodes.health_probe(nodes.probe(master,'nodes/test',replacement,name))
+        direct=nodes.options(replacement.get('inbounds/options'),direct=True)
+        nodes.compare_options(direct,nodes.options(nodes.probe(master,'nodes/inbounds',replacement,name),direct=False))
+    elif operation=='scope':
+        choices=sorted(r['tag'] for r in peer['worker'][1].values())
+        for i,t in enumerate(choices,1):
+            print(str(i)+' | '+t+(' [已同步]' if t in tags else ''))
+        tags=sorted(nodes.selection(input('调整后的完整同步范围（编号逗号分隔）：'),choices))
+        scope_plan(before,peer,tags)
+        scopes[guid]=tags
+    elif operation=='retire':
+        require(len(apis)>1,'最后一台从机暂不自动解除，避免退回旧单机状态。')
+        cluster.decommission_plan(before,peer['node'])
+        del scopes[guid]
+        new=online.validate(dict(cfg,panels=[x for x in cfg['panels'] if x['guid']!=guid]))
+    elif operation=='drain':
+        # Non-destructive: only an already unassigned inbound can be disabled.
+        ids=sorted(peer['mapping'].values())
+        for i in ids:
+            print(str(i)+' | '+before['master'][1][i]['protocol'])
+        ids=boot.pick(input('停用及取消发布的入站 ID：').strip(),{i:i for i in ids})
+        for i in ids:
+            wi=next(k for k,v in peer['mapping'].items() if v==i)
+            for r in (before['master'][1][i],peer['worker'][1][wi]):
+                require(not cluster.embedded(r) and r.get('enable') is True and r.get('excludeFromSub') is False,
+                        '仅允许停用已解除全部用户授权的入站。')
+    else:
+        raise cluster.ClusterError('未知生命周期操作。')
+    body=nodes.connection(replacement,name,tags)
+    body.update(enable=True,remark=row.get('remark',''))
+    if operation!='endpoint':
+        body.pop('apiToken')
+    print('操作：'+{'rename':'重命名','endpoint':'变更管理端点/地区','scope':'调整空闲同步范围','retire':'不可逆空闲从机退役','drain':'停用及取消发布空闲入站'}[operation])
+    print('备份全部受管面板，短暂停止独立订阅；不迁移实际 VPS 的 IP、证书、DNS 或系统服务，不自动改变已有用户权限。')
+    expected='DECOMMISSION' if operation=='retire' else 'YES'
+    if input('确认执行？[输入 '+expected+']：').strip()!=expected:
+        return
+    def apply(e):
+        if operation=='retire':
+            cluster.decommission_mutation(master,apis,before,peer['node'])
+            def verify(after):
+                a,b=before['master'],after['master']
+                expected=(a[0],{i:r for i,r in a[1].items() if i not in peer['mapping'].values()},a[2])
+                require(daily.stable(expected)==daily.stable(b),'退役影响其他主机配置。')
+                require(snapshot_map(after)=={k:v for k,v in snapshot_map(before).items() if k!=guid},'其他从机变化。')
+        elif operation=='drain':
+            return drain(master,apis,before,peer,ids)
+        else:
+            daily.decode(daily.response(master,'POST','nodes/update/'+str(peer['node']),body))
+            if operation=='scope':
+                selected=scope_plan(before,peer,tags)
+                # For custom additions align master-authored share settings,
+                # after the selected projections appear.
+                for attempt in range(60):
+                    try:
+                        actual=reg.snap(master,remote=True)
+                        remote={i:r for i,r in actual[1].items() if r.get('nodeId')==peer['node']}
+                        mapping=reg.projection_map(remote,selected,peer['worker'][1],peer['node'])
+                        if set(mapping)==set(selected):
+                            break
+                    except (nodes.NodeError,daily.UserError,inv.InventoryError,boot.ClientError):
+                        pass
+                    if attempt==59:
+                        raise cluster.ClusterError('同步范围尚未完整投影。')
+                    time.sleep(1)
+                reg.align_custom(master,api,{'worker':peer['worker'],'selected':selected,'migrate_custom':True},peer['node'])
+                def verify(after):
+                    verify_scope(before,after,peer,tags)
+            else:
+                def verify(after):
+                    verify_retained(before,after,changed_guid=guid)
+                    old,new_peers=snapshot_map(before),snapshot_map(after)
+                    want=dict(old[guid],address=replacement.host)
+                    require(new_peers.get(guid)==want and set(old)==set(new_peers),'目标节点身份、映射或数据面变化。')
+                    r=next(x for x in inv.rows(master.get('nodes/list')) if x['id']==peer['node'])
+                    require(r['name']==name,'节点名称未确认。')
+        return readback(new,verify)
+    return transact(review,operation,guid,new,scopes,apply,extra={'name':name,'tags':tags})
+
+
+def drain(master,apis,before,peer,ids,*,lab=False):
+    c=before
+    from deploy_wizard import publication_body
+    for mi in ids:
+        q=next(p for p in c['peers'] if p['worker'][0]==peer['worker'][0])
+        wi=next(k for k,v in q['mapping'].items() if v==mi)
+        a,b=c['master'],q['worker']
+        for r in (a[1][mi],b[1][wi]):
+            require(r.get('enable') is True and r.get('excludeFromSub') is False and not cluster.embedded(r),
+                    '待停用入站已变化。')
+        others={x['worker'][0]:daily.stable(x['worker']) for x in c['peers'] if x is not q}
+        payload=publication_body(dict(a[1][mi],excludeFromSub=True))
+        payload['excludeFromSub']=True
+        daily.decode(daily.response(master,'POST','inbounds/update/'+str(mi),payload))
+        c=transition.await_projection(master,apis,transition.changed_snapshot(a,mi,excludeFromSub=True),
+                                      transition.changed_snapshot(b,wi,excludeFromSub=True),other_peers=others,lab=lab)
+        q=next(p for p in c['peers'] if p['worker'][0]==peer['worker'][0])
+        daily.decode(daily.response(master,'POST','inbounds/setEnable/'+str(mi),{'enable':False}))
+        c=transition.await_projection(master,apis,transition.changed_snapshot(c['master'],mi,enable=False),
+                                      transition.changed_snapshot(q['worker'],wi,enable=False),other_peers=others,lab=lab)
+    return c
+
+
+def recover():
+    with center.locked(),drafts.lock():
+        p=transition.local_plan()
+        s=transition.read_state(phases=('fleet-pending','fleet-failed','verifying'))
+        e=read_evidence(s)
+        path=pathlib.Path(s['fleet_evidence']).with_suffix('.verified.json')
+        proof=boot.private_json(path)
+        require(proof.get('schema')==1 and proof.get('evidence_hash')==s['fleet_evidence_hash'],
+                '没有已确认写后证据；禁止重发变更请求。')
+        new=e['new_config']
+        require(center.load() in (e['old_config'],new),'订阅配置发生额外变化。')
+        def evidence():
+            c=online.capture(new)
+            require(daily.stable(c['master'])==proof['master'] and snapshot_map(c)==proof['peers'],
+                    '实际拓扑与写后证据不同。')
+            return c
+        evidence()
+        if input('仅恢复已确认变更后的订阅与重载服务？[YES]：').strip()!='YES':
+            return False
+        try:
+            pause_services(center.state_for(center.load()))
+            finish(p,s,e,evidence())
+        except BaseException:
+            fail(s)
+            raise
+    print('[成功] 已恢复服务；未重新执行任何节点写入。')
+    return True
+
+
+def audit():
+    cert.root_required()
+    s=transition.read_state(phases=('ready','fleet-pending','fleet-failed','pending','failed','verifying'))
+    print('受管状态：'+s['phase'])
+    if s['phase']!='ready':
+        print('[警告] 存在未确认变更；禁止继续写入。仅已保存写后证据时可恢复。')
+        return False
+    _,cfg,c=transition.topology()
+    for x in c['peers']:
+        print('[通过] 从机 '+str(x['node'])+' / '+x['node_address']+' / '+str(len(x['mapping']))+' 条入站')
+    account_bindings(cfg,c)
+    check_journals(c)
+    print('[通过] '+str(len(c['peers']))+'/7 台从机；订阅账号身份及实际同步范围一致。')
+    return True
