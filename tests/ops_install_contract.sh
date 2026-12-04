@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# ONLY disposable Debian container, never a real VPS.
+set -euo pipefail
+umask 077
+[[ -f /.dockerenv && ${VPS_OPS_LAB:-} == 1 && $EUID == 0 ]] || exit 2
+[[ ! -e /opt/vps-manager && ! -e /etc/vps-manager && ! -e /usr/local/bin/vps-manager ]] || exit 2
+mkdir -p /tmp/old /tmp/new
+cp -a /fixture/old/. /tmp/old/
+cp -a /fixture/new/. /tmp/new/
+bash /tmp/old/install.sh
+[[ $(vps-manager version) == 0.8.0 ]]
+bash /tmp/new/install.sh
+[[ $(vps-manager version) == 0.8.0 ]]
+[[ $(readlink /opt/vps-manager/current) == /opt/vps-manager/releases/0.8.0 ]]
+[[ -f /opt/vps-manager/releases/0.9.0/release-manifest.json ]]
+# Explicit activation performs real imports, state journal, and link switch.
+printf '0.9.0\nYES\n' | python3 /opt/vps-manager/releases/0.9.0/manager.py ops-update-switch
+[[ $(vps-manager version) == 0.9.0 ]]
+printf 'YES\n' | vps-manager ops-update-rollback
+[[ $(vps-manager version) == 0.8.0 ]]
+printf '0.9.0\nYES\n' | python3 /opt/vps-manager/releases/0.9.0/manager.py ops-update-switch
+[[ $(vps-manager version) == 0.9.0 ]]
+echo 'fixture' >/etc/vps-manager/changed-after-update
+if printf 'YES\n' | vps-manager ops-update-rollback; then
+    echo 'rollback accepted changed configuration'; exit 1
+fi
+[[ $(vps-manager version) == 0.9.0 ]]
+# An unchanged reinstallation is idempotent, but a different file in the
+# same version must not overwrite the release.
+bash /tmp/new/install.sh
+echo '# fixture changed' >>/tmp/new/manager.py
+if bash /tmp/new/install.sh; then
+    echo 'same-version overwrite accepted'; exit 1
+fi
+[[ $(vps-manager version) == 0.9.0 ]]
+# Real Debian systemd unit parser (not a running systemd PID 1).
+python3 -B - <<'PY'
+import sys,pathlib
+sys.path.insert(0,'/opt/vps-manager/releases/0.9.0')
+import ops_manager as o
+for name,text in o.units(o.SCRIPT).items():
+    p=pathlib.Path('/etc/systemd/system')/name
+    p.write_text(text);p.chmod(0o644)
+PY
+systemd-analyze verify /etc/systemd/system/vps-manager-ops.service /etc/systemd/system/vps-manager-ops.timer
+echo 'LIVE OPS INSTALL Debian CLI activation, rollback, drift refusal, idempotence and systemd unit syntax passed'
+# Full scheduled flow with real local SQLite and filesystem; only systemd
+# load-state and resource probe are mocked because container has no PID 1.
+python3 -B - <<'PY'
+import contextlib, pathlib, sqlite3, sys, time
+from unittest.mock import patch
+sys.path.insert(0,'/opt/vps-manager/releases/0.9.0')
+import ops_manager as o
+import ops_backup as b
+import ops_monitor as m
+import bootstrap_client as boot
+import certificate as cert
+cert.private_dir(o.ROOT)
+p=b.DB
+p.parent.mkdir(mode=0o700)
+with contextlib.closing(sqlite3.connect(p)) as db:
+    db.executescript("CREATE TABLE clients(id INTEGER);CREATE TABLE inbounds(id INTEGER);CREATE TABLE settings(key TEXT,value TEXT);INSERT INTO settings VALUES ('panelGuid','fixture');")
+    db.commit()
+p.chmod(0o600)
+d=o.policy(dict(o.load(),enabled=True,backup_hour=0))
+boot.save_to(o.STATE,d,initial=True)
+report={'schema':1,'time':m.utc(),'local':{},'services':{},'panels':[],'warnings':[]}
+with patch.object(o,'check_units'),patch.object(m,'collect',return_value=report):
+    assert o.scheduled()
+    assert len(b.list_bundles())==1
+    assert o.load()['last_backup_day']==time.strftime('%Y-%m-%d')
+    assert o.scheduled()
+    assert len(b.list_bundles())==1
+    assert len(o.reports())==2
+    boot.save_to(o.STATE,dict(o.load(),enabled=False))
+    assert o.scheduled()
+    assert len(o.reports())==2
+assert b.verify(b.list_bundles()[0])['scope']=='local-db+local-config'
+print('LIVE OPS INSTALL real local scheduled backup, report history, no duplicate and disable passed')
+PY

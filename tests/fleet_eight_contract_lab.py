@@ -13,6 +13,9 @@ import deployment_contract_lab as deploy
 import managed_fleet as fleet
 import online_subscription as online
 import cluster_transition as transition
+import ops_backup as backup
+import ops_monitor as monitor
+from unittest.mock import patch
 
 
 def exercise(master,workers,origin):
@@ -78,6 +81,29 @@ def exercise(master,workers,origin):
     lab.trojan(worker,wi,password,origin,allowed=True)
     deploy.proxy_document(cfg,master,[master.api,*apis],token,8)
     print('LIVE SCALE eight-panel actual Trojan, central permissions, usage and preserved HTTPS token passed',flush=True)
+    clients=[master.api,*apis]
+    reports=monitor.fleet_reports(cfg['panels'],apis=clients)
+    lab.check(len(reports)==8 and all(x['reachable'] for x in reports),'eight-panel monitor incomplete')
+    baseline=online.signature(online.capture(cfg,apis=clients,lab=True))
+    def final():
+        lab.check(online.signature(online.capture(cfg,apis=clients,lab=True))==baseline,'backup altered topology')
+    with tempfile.TemporaryDirectory(dir=master.folder) as tmp,patch.object(backup.cert,'private_dir',side_effect=lambda p:p.mkdir(mode=0o700,parents=True,exist_ok=True)):
+        store=pathlib.Path(tmp)/'bundles'
+        bundle=backup.build(cfg['panels'],[],root=store,apis=clients,validate_before_publish=final)
+        manifest=backup.verify(bundle)
+        lab.check(len(manifest['panels'])==8 and {x['guid'] for x in manifest['panels']}=={e['guid'] for e in cfg['panels']},'fleet backup identity mismatch')
+        stage=backup.recovery_stage(bundle,root=store)
+        lab.check(backup.verify(stage)==manifest,'fleet recovery copy mismatch')
+        wrong=[*clients[:-1],clients[0]]
+        try:
+            backup.build(cfg['panels'],[],root=store,apis=wrong)
+            raise RuntimeError('wrong final worker accepted')
+        except monitor.OpsError:
+            pass
+        lab.check(backup.list_bundles(store)==[bundle],'failed batch published or existing backup lost')
+    final()
+    deploy.proxy_document(cfg,master,clients,token,8)
+    print('LIVE SCALE eight-panel resources, complete backup, recovery rehearsal and wrong-worker refusal passed',flush=True)
 
 
 def main():

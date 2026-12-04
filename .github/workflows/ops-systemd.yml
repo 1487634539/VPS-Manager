@@ -1,0 +1,20 @@
+name: Isolated actual systemd timer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev/v0.9.0]
+    paths:
+      - 'VERSION'
+      - 'install.sh'
+      - 'ops_*.py'
+      - 'tests/ops_systemd_contract.sh'
+      - '.github/workflows/ops-systemd.yml'
+permissions:
+  contents: read
+jobs:
+  systemd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash tests/ops_systemd_contract.sh
