@@ -1,10 +1,8 @@
 """User-facing categories; advanced commands remain callable directly."""
 GROUPS=(
- ('快速入口（部署、日常及升级）',(
-  ('开始或继续集中部署','deploy-start'),('一键交付检查','release-check'),('集群生命周期管理','fleet-menu'),('日常集中用户管理','cluster-users'),('本机日常用户管理','users'),('统一在线订阅','subscription-center'),('巡检与备份','ops-audit'),('升级检查及下一步','upgrade-next'))),
  ('服务器部署',(
   ('开始集中部署（自动或半自动）','deploy-start'),
-  ('继续未完成部署','deploy-run'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
+  ('继续未完成部署','deploy-run'),('从批量计划导入并部署','deploy-import'),('一键交付检查','release-check'),('部署进度','deploy-status'),('未确认步骤只读核验','deploy-reconcile'),
   ('已有服务器接入检查','existing-scan'))),
  ('服务器管理',(
   ('服务器登记管理','servers'),('单面板盘点','panel-inventory'),('双面板接入兼容性检查','compare-panels'),
@@ -56,6 +54,21 @@ def choose(items,ask):
     return int(value)
 
 
+# Shortcut aliases are separate from the unique canonical command mapping.
+# Keep the old nine menu numbers stable for existing operators.
+QUICK=(
+ ('Q1','开始或继续部署','deploy-start'),
+ ('Q2','交付检查','release-check'),
+ ('Q3','集群生命周期','fleet-menu'),
+ ('Q4','集中用户','cluster-users'),
+ ('Q5','本机用户','users'),
+ ('Q6','在线订阅','subscription-center'),
+ ('Q7','健康巡检','ops-audit'),
+ ('Q8','升级下一步','upgrade-next'),
+ ('Q9','批量计划导入','deploy-import'),
+)
+
+
 def show(version,run,ask=None):
     ask=input if ask is None else ask
     try:
@@ -63,8 +76,14 @@ def show(version,run,ask=None):
             print('\n=== VPS-Manager '+version+' ===')
             for i,(name,_) in enumerate(GROUPS,1):
                 print(str(i)+'. '+name)
+            print('快捷：'+' / '.join(k+' '+label for k,label,_ in QUICK))
             print('0. 退出')
-            choice=choose(GROUPS,ask)
+            value=ask('请选择：').strip()
+            actions={k:a for k,_,a in QUICK}
+            if value.upper() in actions:
+                run(actions[value.upper()])
+                continue
+            choice=choose(GROUPS,lambda _:value)
             if choice==0:
                 return 0
             if choice is None:

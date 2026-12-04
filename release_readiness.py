@@ -39,7 +39,8 @@ def outcome(name,fn):
 def deployment():
     if not os.path.lexists(wizard.STATE): return False
     s=wizard.read_state()
-    require(s['phase']=='complete','部署仍待完成或交接。')
+    require(s['phase']=='complete' or (s['phase']=='handoff' and s['plan']['role']=='node' and os.path.lexists(worker.STATE)),
+            '部署仍待完成或手工交接未核验。')
     wizard.check_deploy_firewall(s['plan'])
     return True
 
@@ -98,6 +99,7 @@ def matching_bundle(m,entries):
 
 def current_backup():
     entries=monitor.target_entries()
+    if not os.path.lexists(backup.ROOT): return False
     for path in backup.list_bundles():
         try:
             m=backup.verify(path)
@@ -115,7 +117,11 @@ def collect():
         checks.append(outcome('受管集群拓扑与授权',fleet.audit))
     if os.path.lexists(worker.STATE):
         checks.append(outcome('从机受限管理入口',lambda:worker.verify(wizard.read_state()['plan'])))
-    if os.path.lexists(center.CONFIG):
+    try:
+        planned_center=os.path.lexists(wizard.STATE) and wizard.advanced(wizard.read_state()['plan'])['center']
+    except Exception:
+        planned_center=True
+    if planned_center or os.path.lexists(center.CONFIG) or os.path.lexists(center.STATE):
         checks.append(outcome('在线订阅 HTTPS 及续签任务',online_center))
     checks.extend([outcome('自动运维任务',timer),outcome('当前身份集合有效备份',current_backup)])
     # Missing external evidence cannot be synthesized by local checks.
@@ -136,7 +142,8 @@ def check():
 
 def recovery_check():
     # This is a read-only identity/membership preflight, not a restore.
-    with ops.locked(),center.locked():
+    import inbound_drafts as drafts
+    with ops.locked(),cert.locked(),center.locked(),drafts.lock():
         folder=backup.select()
         if folder is None: return False
         m=backup.verify(folder)
@@ -147,5 +154,6 @@ def recovery_check():
             transition.account_check(cfg,c)
             require(len(c['peers'])+1==len(m['panels']),'当前主从范围不同。')
         print('[通过] 当前面板身份集合与 '+str(len(m['panels']))+' 份完整 SQLite 一致。')
+        print('备份时间（UTC）：'+m['created_utc'])
         print('[限制] 历史数据库独立快照并非同一事务；仅可进行隔离恢复演练，不覆盖当前集群。')
         return True
