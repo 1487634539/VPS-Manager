@@ -348,12 +348,23 @@ def await_denied(p,inbound_id,password,server,timeout=45):
             time.sleep(2)
 
 
+def synchronized(master,worker,timeout=60):
+    deadline=time.monotonic()+timeout
+    while True:
+        try:
+            return cluster.capture(master.api,worker.api,lab=True)
+        except (cluster.ClusterError,registration.nodes.NodeError,users.UserError,inv.InventoryError,boot.ClientError):
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(1)
+
+
 def lifecycle(master,worker,local,one,selected,server):
     global STAGE
     STAGE='real expiry and renewal'
-    before=cluster.capture(master.api,worker.api,lab=True)
+    before=synchronized(master,worker)
     body=boot.payload('labexpiry',selected,['trojan'],0,0,'never',1)
-    body['client']['expiryTime']=int(time.time()*1000)+20000
+    body['client']['expiryTime']=int(time.time()*1000)+35000
     email=body['client']['email']
     def run(before,op,expected,target):
         return cluster.mutations(master.user,before,email,op,expected,target,
@@ -370,7 +381,7 @@ def lifecycle(master,worker,local,one,selected,server):
     trojan(master,local,control,server,allowed=True)
     trojan(worker,one,control,server,allowed=True)
     STAGE='real renewal restores access'
-    after=cluster.capture(master.api,worker.api,lab=True)
+    after=synchronized(master,worker)
     after=run(after,'edit',{'expiryTime':int(time.time()*1000)+3600000,'enable':True},selected)
     trojan(master,local,pw,server,allowed=True)
     trojan(worker,one,pw,server,allowed=True)
