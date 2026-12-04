@@ -131,10 +131,10 @@ def guard(ip):
     if local_addresses()!=['127.0.0.1:2096']:
         raise PublicError('订阅端口不是唯一的本地监听。')
     interface_check(ip)
-    domain,subid,expected,template=sub.verified_context()
-    dns_check(domain,ip)
-    sub.verify_document(sub.fetch_yaml(domain,subid),expected,template)
-    return domain,subid,expected,template
+    context=sub.subscription_bundle()
+    dns_check(context[0],ip)
+    sub.verify_bundle(context)
+    return context
 
 
 def endpoint_factory(ip):
@@ -152,7 +152,7 @@ def endpoint_factory(ip):
 def probe_denied(domain,ip,valid):
     # Test one unrelated, random token; do not print any URL or response body.
     invalid=secrets.token_hex(16)
-    while invalid==valid:
+    while invalid in valid:
         invalid=secrets.token_hex(16)
     conn=endpoint_factory(ip)(domain,PORT,timeout=10,context=ssl.create_default_context())
     try:
@@ -167,13 +167,12 @@ def probe_denied(domain,ip,valid):
 
 
 def verify_endpoint(ip,context):
-    domain,subid,expected,template=context
+    domain,entries,template=context
     if set(local_addresses())!={'127.0.0.1:2096',ip+':2096'}:
         raise PublicError('公网入口监听与计划不同。')
     # Connect to selected local interface, not external DNS; TLS hostname remains domain.
-    doc=sub.fetch_yaml(domain,subid,connection_factory=endpoint_factory(ip))
-    sub.verify_document(doc,expected,template)
-    probe_denied(domain,ip,subid)
+    sub.verify_bundle(context,connection_factory=endpoint_factory(ip))
+    probe_denied(domain,ip,{x[0] for x in entries})
     panel.listeners_check()
 
 
@@ -250,7 +249,7 @@ def public_status():
     if record.get('phase')!='published':
         return
     with cert.locked(),drafts.lock():
-        context=sub.verified_context()
+        context=sub.subscription_bundle()
         if context[0]!=record['domain']:
             raise PublicError('订阅域名变化。')
         dns_check(context[0],public_ip(record['ip']))
@@ -304,12 +303,13 @@ def check_ready():
     panel.listeners_check()
     if local_addresses()!=['127.0.0.1:2096']:
         raise PublicError('本地订阅监听异常。')
-    domain,subid,expected,template=sub.verified_context()
+    context=sub.subscription_bundle()
+    domain,entries,template=context
     if domain!=record['domain']:
         raise PublicError('订阅域名变化。')
     dns_check(domain,ip)
-    sub.verify_document(sub.fetch_yaml(domain,subid),expected,template)
-    probe_denied(domain,'127.0.0.1',subid)
+    sub.verify_bundle(context)
+    probe_denied(domain,'127.0.0.1',{x[0] for x in entries})
     print('[通过] 公网 socket 启动前检查完成。')
 
 

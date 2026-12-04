@@ -80,7 +80,7 @@ class UserTests(unittest.TestCase):
                 u.assert_available(pathlib.Path('/tmp/state'))
 
     def test_protect_old_deployment(self):
-        with patch.object(u.certificate,'root_required'),patch.object(u.os.path,'lexists',return_value=True):
+        with patch.object(u.certificate,'root_required'),patch('managed_panel.present',return_value=False),patch.object(u.os.path,'lexists',return_value=True):
             with self.assertRaises(u.UserError):
                 u.guard_environment()
 

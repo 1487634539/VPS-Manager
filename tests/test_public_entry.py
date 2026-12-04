@@ -68,7 +68,7 @@ class PublicTests(unittest.TestCase):
     def test_verify_wrong_listener(self):
         with patch.object(p,'local_addresses',return_value=['0.0.0.0:2096']),patch.object(p.sub,'fetch_yaml') as fetch:
             with self.assertRaises(p.PublicError):
-                p.verify_endpoint('1.1.1.1',('example.com','x',{},{}))
+                p.verify_endpoint('1.1.1.1',('example.com',[('x',{},False)],{}))
             fetch.assert_not_called()
 
     def test_publish_before_enable(self):

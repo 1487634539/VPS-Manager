@@ -45,13 +45,22 @@ def catalog():
     if (state.get('phase')!='activated' or state.get('pending') is not None
         or state.get('enabled')!=state.get('ids') or preview.get('phase')!='local-preview'):
         raise ReloadError('仅支持已完成初始用户及本地订阅预览的测试面板。')
-    rows=boot.draft_catalog(api,allow_published=True)
-    ids=state['ids']
-    boot.one_client(api,state['email'])
-    record=boot.attached(api,state['email'],ids)
-    if boot.client_digest(record)!=state.get('client_hash') or record.get('enable') is not True:
-        raise ReloadError('初始用户已改变或禁用。')
-    boot.check_membership(rows,record,ids)
+    import managed_panel as managed
+    multi=managed.present()
+    if multi:
+        snap,_=managed.inspect()
+        rows=snap[1]
+        ids=[i for i,r in rows.items() if r['enable']]
+        client_hash=None
+    else:
+        rows=boot.draft_catalog(api,allow_published=True)
+        ids=state['ids']
+        boot.one_client(api,state['email'])
+        record=boot.attached(api,state['email'],ids)
+        client_hash=boot.client_digest(record)
+        if client_hash!=state.get('client_hash') or record.get('enable') is not True:
+            raise ReloadError('初始用户已改变或禁用。')
+        boot.check_membership(rows,record,ids)
     settings=sub.read_settings(api)
     keys=preview.get('settings_keys')
     if (not isinstance(keys,list) or any(k not in settings for k in keys)
@@ -69,7 +78,7 @@ def catalog():
     domains={panel_domain,sub_domain}
     ports=set()
     for i,row in rows.items():
-        if (row['enable']!=(i in ids) or (i not in ids and not row['excludeFromSub'])
+        if not multi and (row['enable']!=(i in ids) or (i not in ids and not row['excludeFromSub'])
             or boot.config_hash(dict(row,excludeFromSub=True))!=state['inbound_hashes'].get(str(i))):
             raise ReloadError('入站配置与已验证记录不一致。')
         if not row['enable']:
@@ -91,8 +100,8 @@ def catalog():
         domains.add(domain)
     return {'panel':panel_domain,'subscription':sub_domain,'domains':sorted(domains),
             'ports':[list(x) for x in sorted(ports)],
-            'binding_hash':boot.digest({'settings':settings,'rows':{str(i):boot.config_hash(r) for i,r in rows.items()},
-                                        'client':boot.client_digest(record)})}
+            'binding_hash':boot.digest({'settings':settings,'rows':managed.topology(rows) if multi else {str(i):boot.config_hash(r) for i,r in rows.items()},
+                                        'client':client_hash})}
 
 
 def snapshots(domains):

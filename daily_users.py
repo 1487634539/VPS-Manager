@@ -269,8 +269,13 @@ def backup_file(raw,folder):
         raise
 
 
-def guard_environment():
+def guard_environment(api=None):
     certificate.root_required()
+    import managed_panel as managed
+    if managed.present():
+        require(api is not None,'必须选择本机受管面板。')
+        managed.inspect(api)
+        return True
     # The old boot/renew/public preview scripts expect exactly one bootstrap client.
     from subscription import STATE as substate
     from cert_reload import STATE as reloadstate
@@ -318,9 +323,15 @@ def verify_change(api,before,email,op,expected,target,old):
 
 
 def apply(api,before,email,op,expected,target,old=None):
-    guard_environment()
+    managed_mode=guard_environment(api)
     require(op in OPS,'未知用户操作。')
-    with drafts.lock():
+    locks=contextlib.ExitStack()
+    with locks:
+        if managed_mode is True:
+            locks.enter_context(certificate.locked())
+        locks.enter_context(drafts.lock())
+        if managed_mode is True:
+            guard_environment(api)
         folder=journal_folder(before[0])
         journal=folder/'last-operation.json'
         assert_available(journal)
@@ -358,16 +369,25 @@ def apply(api,before,email,op,expected,target,old=None):
             else:
                 api.write(op,email,None)
             verify_change(api,before,email,op,expected,target,old)
+            if managed_mode is True:
+                import subscription as sub
+                sub.verify_bundle(sub.subscription_bundle(allow_pending=True))
             state['phase']='verified'
             boot.save_to(journal,state)
         except BaseException:
             print('[中止] 可能部分写入；保留 pending、数据库快照，不自动重试或回滚。')
+            if managed_mode is True:
+                import managed_panel as managed
+                try:
+                    managed.suspend_public()
+                except Exception:
+                    print('[警告] 无法确认公网入口已停止，请使用控制台检查。')
             raise
     print('[完成] API 配置及实际入站关联回读通过；真实连接仍需验证。备份含凭据，请妥善保管。')
 
 
 def plan_operation(api,op):
-    guard_environment()
+    managed_mode=guard_environment(api)
     before=snapshot(api)
     show_inbounds(before)
     email=boot.name(input('用户标识：').strip())
@@ -405,6 +425,10 @@ def plan_operation(api,op):
             target=[]
         elif op=='reset':
             require(old['client'].get('enable') is False,'请先停用用户，再执行重置。')
+    if managed_mode is True:
+        import managed_panel as managed
+        require(set(target)<=managed.allowed(managed.state_ready()),'仅允许已启用并发布的入站。')
+        require(op!='add' or len(before[2])<managed.MAX_USERS,'超出多用户验收上限。')
     print('操作：'+op+'；目标用户：'+email+'；最终授权 ID：'+','.join(map(str,target)))
     if op in ('add','edit'):
         print('配额 GiB：'+str(quota)+'；有效天数：'+str(days)+'；周期：'+reset+' / '+str(day))
@@ -412,27 +436,64 @@ def plan_operation(api,op):
         print('有效期自当前时刻起重新计算，不改变凭据。')
     if op=='permissions':
         print('先撤销不再授权的入站，再追加新授权；跨请求非原子。')
-    print('仅独立、可重装、未被主从或旧自动化任务管理的 SQLite 测试面板；备份后写入。')
+    print('仅独立、可重装的 SQLite 测试面板；备份后写入。受管模式仅允许原有已发布入站。')
     if input('确认此面板满足上述条件，并执行操作？[YES]：').strip()!='YES':
         print('[取消]')
         return
     apply(api,before,email,op,expected,target,old)
 
 
+def subscription_address(api):
+    import managed_panel as managed
+    import subscription as sub
+    import public_entry as public
+    require(managed.present() and managed.is_local(api),'仅支持本机已迁移订阅。')
+    snap,records=managed.inspect(api)
+    email=boot.name(input('用户标识：').strip())
+    d=detail(api,email,snap)
+    require(d['client']['enable'] is True,'用户已停用。')
+    bundle=sub.subscription_bundle()
+    domain,entries,template=bundle
+    target=[x for x in entries if x[0]==d['client']['subId']]
+    require(len(target)==1 and target[0][1] and not target[0][2],'用户暂无可用订阅或已过期/耗尽。')
+    if os.path.lexists(public.STATE):
+        s=boot.private_json(public.STATE)
+        require(s.get('phase')=='published','公网订阅未发布。')
+        public.verify_endpoint(s['ip'],(domain,target,template))
+    else:
+        raise UserError('仅本地预览，尚未发布公网订阅。')
+    if input('将在终端显示私有订阅地址，请勿转发。确认显示？[YES]：').strip()=='YES':
+        print('https://'+domain+':2096/mihomo/'+target[0][0])
+
+
 def users():
-    print('【日常用户管理】可读取现有 v3.12.0 面板；写入仅独立 SQLite 测试面板。')
-    panel=server_registry.select_api('目标面板')
-    if panel is None:
-        return
-    api=UserAPI(panel)
+    import managed_panel as managed
+    from panel_install import RESULT
+    print('【日常用户管理】仅测试面板写入。')
+    if os.path.lexists(RESULT):
+        if managed.present():
+            api=managed.local_api()
+        else:
+            print('检测到本机初始化面板；需先转换旧单用户状态。')
+            if not managed.migrate():
+                return
+            api=managed.local_api()
+    else:
+        panel=server_registry.select_api('目标面板')
+        if panel is None:
+            return
+        api=UserAPI(panel)
     guid(api)
     while True:
-        print('\n1. 用户列表\n2. 新增用户及授权\n3. 修改配额、有效期、备注\n4. 启用/禁用用户\n5. 修改入站授权\n6. 重置单用户流量\n7. 删除用户\n0. 返回')
+        print('\n1. 用户列表\n2. 新增用户及授权\n3. 修改配额、有效期、备注\n4. 启用/禁用用户\n5. 修改入站授权\n6. 重置单用户流量\n7. 删除用户\n8. 获取已发布用户订阅地址\n0. 返回')
         choice=input('请选择：').strip()
         if choice=='0':
             return
         if choice=='1':
             show_users(api)
+            continue
+        if choice=='8':
+            subscription_address(api)
             continue
         if choice=='4':
             switch=input('1 启用 / 2 禁用：').strip()

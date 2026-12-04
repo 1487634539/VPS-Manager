@@ -280,7 +280,7 @@ def verify_document(doc,expected,template):
             raise SubscriptionError('订阅模板回读不同：'+k)
 
 
-def fetch_yaml(domain,subid,*,connection_factory=None):
+def fetch_yaml(domain,subid,*,connection_factory=None,allow_empty=False):
     # No token in stdout, logs or external destinations. Verify TLS; no redirects.
     if not re.fullmatch(r'[0-9a-f]{32}',subid):
         raise SubscriptionError('Sub ID 格式异常。')
@@ -293,11 +293,15 @@ def fetch_yaml(domain,subid,*,connection_factory=None):
     try:
         conn.request('GET','/mihomo/'+subid,headers={'User-Agent':'mihomo','Accept':'application/yaml'})
         r=conn.getresponse()
+        if allow_empty and r.status in (400,401,403,404,410):
+            return None
         if r.status!=200:
             raise SubscriptionError('订阅返回 HTTP '+str(r.status)+'；未显示链接。')
         raw=r.read(MAX_YAML+1)
         if len(raw)>MAX_YAML:
             raise SubscriptionError('订阅大小超限。')
+        if allow_empty and not raw.strip():
+            return None
         # Reject YAML aliases, anchors and duplicate keys before constructing objects.
         class UniqueLoader(yaml.SafeLoader):
             pass
@@ -352,9 +356,32 @@ def verified_context():
     return sub['domain'],record['subId'],expected,template
 
 
-def subscription_verify():
+def subscription_bundle(*,allow_pending=False):
+    import managed_panel as managed
+    if managed.present():
+        return managed.bundle(allow_pending=allow_pending)
     domain,subid,expected,template=verified_context()
-    doc=fetch_yaml(domain,subid)
-    verify_document(doc,expected,template)
-    print('[通过] 本地 Mihomo YAML 节点、认证、权限及分流模板符合预期。未输出订阅凭据。')
+    return domain,[(subid,expected,False)],template
+
+
+def verify_bundle(bundle,*,connection_factory=None):
+    domain,entries,template=bundle
+    seen=set()
+    for subid,expected,optional in entries:
+        if subid in seen:
+            raise SubscriptionError('重复订阅标识。')
+        seen.add(subid)
+        doc=fetch_yaml(domain,subid,connection_factory=connection_factory,allow_empty=optional)
+        if optional and doc is None:
+            continue
+        if optional and isinstance(doc,dict) and doc.get('proxies')==[] and 'proxy-providers' not in doc:
+            continue
+        verify_document(doc,expected,template)
+    return len(entries)
+
+
+def subscription_verify():
+    count=verify_bundle(subscription_bundle())
+    print('[通过] '+str(count)+' 个用户的本地 Mihomo 订阅范围及认证检查通过。未输出订阅凭据。')
+    print('停用、过期或耗尽用户可能仍获得自身旧凭据；真实服务端拒绝需独立验收。')
     print('仍为本地回环测试；公网可达性、客户端导入和真实代理连接未验证。')
